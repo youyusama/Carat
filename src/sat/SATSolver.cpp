@@ -36,6 +36,12 @@ bool SATSolver::Solve(const Cube &assumption) {
     return m_slv->Solve(assumption);
 }
 
+void SATSolver::PreferFalse(const Cube &lits) {
+    if (auto slv = GetMinicoreSolver()) {
+        slv->preferFalse(lits);
+    }
+}
+
 std::shared_ptr<MinicoreSolver> SATSolver::GetMinicoreSolver() const {
     if (m_slvKind != MCSATSolver::minicore) return nullptr;
     return std::static_pointer_cast<MinicoreSolver>(m_slv);

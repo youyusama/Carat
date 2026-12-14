@@ -1087,6 +1087,7 @@ bool IC3::Down(Cube &downCube, int frameLvl, int recLvl, const LitSet &triedLits
         }
 
         // inductive check
+        if (m_settings.usePhaseHints) trans_slv->PreferFalse(downCube);
         if (IsInductive(downCube, trans_slv)) {
             if (m_settings.mlqp > 0) {
                 [[maybe_unused]] auto mlqp_scope = m_log.Section("IC3_MLQP");

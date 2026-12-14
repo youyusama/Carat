@@ -71,6 +71,7 @@ struct Settings {
     int ctgMaxCTG = 3;
     int ctgMaxBlocks = 1;
     int genMaxFail = 0;
+    bool usePhaseHints = true;
     bool activeLemmaLearning = false;
     int allThreshold = 8;
     int allMaxStates = 32;

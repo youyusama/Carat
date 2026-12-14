@@ -135,6 +135,11 @@ bool ParseSettings(int argc, char **argv, Settings &settings) {
     app.add_option("--gen_max_fail", settings.genMaxFail, "Generalization max failed literal-drop attempts (0 means unlimited)")
         ->default_val(0);
 
+    bool disablePhaseHints = false;
+    app.add_flag("--no-phase", disablePhaseHints,
+                 "Disable MiniCore phase hints during IC3 generalization")
+        ->default_val(false);
+
     app.add_flag("--all,--active_lemma_learning", settings.activeLemmaLearning,
                  "enable Active Lemma Learning (ALL)")
         ->default_val(false);
@@ -183,6 +188,7 @@ bool ParseSettings(int argc, char **argv, Settings &settings) {
 
     try {
         app.parse(argc, argv);
+        settings.usePhaseHints = !disablePhaseHints;
         settings.satSolveInDomain = !disableSatSolveInDomain;
 
         if (!settings.wlBitblastOutputPath.empty()) {

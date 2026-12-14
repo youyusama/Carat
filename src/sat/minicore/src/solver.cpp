@@ -274,6 +274,23 @@ void Solver::cancelUntil(size_t level) {
 }
 
 
+void Solver::preferFalse(const std::vector<Lit> &lits) {
+    clearPhaseHints();
+    phase_by_var.resize(nVars(), assign_Undef);
+    phase_lits = lits;
+    for (Lit lit : lits) {
+        assert(var(lit) >= 0 && var(lit) < nVars());
+        phase_by_var[var(lit)] = sign(lit);
+    }
+}
+
+
+void Solver::clearPhaseHints() {
+    for (Lit lit : phase_lits) phase_by_var[var(lit)] = assign_Undef;
+    phase_lits.clear();
+}
+
+
 Lit Solver::pickBranchLit() {
     Var next = var_Undef;
 
@@ -287,9 +304,11 @@ Lit Solver::pickBranchLit() {
         }
     }
 
-    // Choose polarity based on different polarity modes (global or per-variable):
     if (next == var_Undef)
         return lit_Undef;
+    if (static_cast<size_t>(next) < phase_by_var.size() && phase_by_var[next] != assign_Undef) {
+        return mkLit(next, !phase_by_var[next]);
+    }
     return mkLit(next, polarity[next]);
 }
 
@@ -976,6 +995,7 @@ static double luby(double y, int x) {
 lbool Solver::solve_() {
     assert(state_ == SolverState::Ready);
     if (!ok) {
+        clearPhaseHints();
         last_result_ = l_False;
         state_ = SolverState::Solved;
         return l_False;
@@ -1019,6 +1039,7 @@ lbool Solver::solve_() {
         status = search(rest_base * restart_first);
         curr_restarts++;
     }
+    clearPhaseHints();
 
     if (status == l_False && !has_failed)
         ok = false;

@@ -71,6 +71,8 @@ class Solver {
     lbool lastResult() const { return last_result_; }
     bool failed(Lit assumption) const;
 
+    // Set decision phases for the next solve, including restarts. Keep the variable order.
+    void preferFalse(const std::vector<Lit> &lits);
     void setRestartLimit(int limit); // Set the restart limit.
 
     std::vector<Lit> intVec2LitVec(const std::vector<int> &vec); // Convert a vector of integers to a vector of literals.
@@ -151,6 +153,9 @@ class Solver {
     int restart_limit; // The restart limit.
 
     DecisionBuckets order_list; // A priority queue of variables ordered with respect to the variable activity.
+
+    std::vector<Lit> phase_lits;       // Literals to prefer false.
+    std::vector<uint8_t> phase_by_var; // Original literal sign or assign_Undef.
 
     // VarOrderLt var_order_lt; // Compare function for var on activity order
     reduceDB_lt reduce_db_lt;
@@ -244,6 +249,7 @@ class Solver {
     // Main internal methods:
     //
     void insertVarOrder(Var x); // Insert a variable in the decision order priority queue.
+    void clearPhaseHints();
     Lit pickBranchLit();        // Return the next decision variable.
     void newDecisionLevel();    // Begins a new decision level.
     void uncheckedEnqueue(Lit p,
