@@ -86,6 +86,7 @@ class KIND : public BaseAlg {
     const std::vector<Clause> &GetClausesKCached(int k);
     const Cube &GetConstraintsKCached(int k);
     void GetClausesK(int k, std::vector<Clause> &clauses);
+    Lit Unroll(Lit lit, int k);
     Lit GetBadK(int k);
     Cube GetConstraintsK(int k);
 
@@ -94,6 +95,7 @@ class KIND : public BaseAlg {
     Model &m_model;
     int m_k;
     int m_maxK;
+    Var m_maxVar{0};
     int m_baseAddedTransitions;
     int m_indAddedTransitions;
     int m_safeK;

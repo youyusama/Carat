@@ -46,6 +46,11 @@ CheckResult BMC::Run() {
 
 std::vector<std::pair<Cube, Cube>> BMC::GetCexTrace() {
     assert(m_checkResult == CheckResult::Unsafe);
+    // A free input can receive its first ID during trace recovery.
+    const auto read = [this](Var id) {
+        if (m_settings.solver == MCSATSolver::minicore && id > m_maxVar) return T_UNDEF;
+        return m_solver->GetModel(id);
+    };
     std::vector<std::pair<Cube, Cube>> trace;
 
     trace.reserve(static_cast<size_t>(m_k) + 1);
@@ -54,13 +59,13 @@ std::vector<std::pair<Cube, Cube>> BMC::GetCexTrace() {
         Cube inputs;
         for (auto i : m_model.GetModelInputs()) {
             Lit ip = m_model.EnsurePrimeK(MkLit(i), k);
-            const auto value = m_solver->GetModel(VarOf(ip));
+            const auto value = read(VarOf(ip));
             inputs.emplace_back(MkLit(i, (value != T_TRUE) != Sign(ip)));
         }
         Cube latches;
         for (auto l : m_model.GetModelLatches()) {
             Lit lp = m_model.EnsurePrimeK(MkLit(l), k);
-            const auto value = m_solver->GetModel(VarOf(lp));
+            const auto value = read(VarOf(lp));
             latches.emplace_back(MkLit(l, (value != T_TRUE) != Sign(lp)));
         }
         trace.emplace_back(std::pair<Cube, Cube>(inputs, latches));
@@ -140,6 +145,8 @@ bool BMC::Check() {
         for (auto c : GetConstraintsK(m_k)) {
             assumptions.push_back(c);
         }
+        // Both bad and the constraints can allocate fresh variables at this depth.
+        m_solver->EnsureMaxVar(m_maxVar);
         LOG_L(m_log, 3, "Assumption: ", CubeToStr(assumptions));
         {
             [[maybe_unused]] auto sat_scope = m_log.Section("SAT_BMC_Inc");
@@ -271,6 +278,7 @@ bool BMC::WriteDimacs(const std::vector<Clause> &clauses, const std::string &pat
 
 void BMC::Init() {
     [[maybe_unused]] auto init_scope = m_log.Section("BMC_Init");
+    m_maxVar = m_model.NumVar();
     m_solver = std::make_shared<SATSolver>(m_model, m_settings.solver);
 
     // send initial state
@@ -286,22 +294,30 @@ void BMC::GetClausesK(int k, std::vector<Clause> &clauses) {
         Clause &ori = original_clauses[i];
         Clause cls_k;
         for (Lit v : ori) {
-            cls_k.push_back(m_model.EnsurePrimeK(v, k));
+            cls_k.push_back(Unroll(v, k));
         }
         clauses.push_back(cls_k);
     }
 }
 
 
+// Only count literals used by the formula, never queries made after SAT.
+Lit BMC::Unroll(Lit lit, int k) {
+    Lit result = m_model.EnsurePrimeK(lit, k);
+    m_maxVar = std::max(m_maxVar, VarOf(result));
+    return result;
+}
+
+
 Lit BMC::GetBadK(int k) {
-    return m_model.EnsurePrimeK(m_model.GetBad(), k);
+    return Unroll(m_model.GetBad(), k);
 }
 
 
 Cube BMC::GetConstraintsK(int k) {
     Cube res;
     for (Lit c : m_model.GetConstraints()) {
-        res.push_back(m_model.EnsurePrimeK(c, k));
+        res.push_back(Unroll(c, k));
     }
     return res;
 }

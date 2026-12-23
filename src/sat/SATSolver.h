@@ -54,6 +54,11 @@ class SATSolver {
         return m_slv->GetModel(id);
     }
 
+    // Unrolling can introduce variables that occur only in assumptions.
+    void EnsureMaxVar(Var id) {
+        if (auto slv = GetMinicoreSolver()) slv->EnsureMaxVar(id);
+    }
+
     // special interface in minicore
     // For the next Solve() only, prefer decisions that make these literals false.
     void PreferFalse(const Cube &lits);

@@ -27,6 +27,7 @@ class BMC : public BaseAlg {
     Model &m_model;
     int m_k;
     int m_maxK;
+    Var m_maxVar{0};
     int m_step;
     std::shared_ptr<State> m_initialState;
     std::shared_ptr<SATSolver> m_solver;
@@ -37,6 +38,7 @@ class BMC : public BaseAlg {
     CheckResult m_checkResult;
     void Init();
     void GetClausesK(int k, std::vector<Clause> &clauses);
+    Lit Unroll(Lit lit, int k);
     Lit GetBadK(int k);
     Cube GetConstraintsK(int k);
 };

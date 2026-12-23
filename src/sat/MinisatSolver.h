@@ -23,6 +23,8 @@ class MinisatSolver : public ISolver, public Minisat::Solver {
     void AddTempClause(const Cube &cls) override;
     void ReleaseTempClause() override;
     inline Tbool GetModel(Var id) override {
+        if (id >= static_cast<Var>(model.size()))
+            return T_UNDEF;
         if (model[id] == Minisat::l_True)
             return T_TRUE;
         else if (model[id] == Minisat::l_False) {

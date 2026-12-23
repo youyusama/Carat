@@ -40,6 +40,11 @@ std::vector<std::pair<Cube, Cube>> KIND::GetCexTrace() {
     assert(m_checkResult == CheckResult::Unsafe);
     assert(m_cexSolver != nullptr);
 
+    // A free input can receive its first ID during trace recovery.
+    const auto read = [this](Var id) {
+        if (m_settings.solver == MCSATSolver::minicore && id > m_maxVar) return T_UNDEF;
+        return m_cexSolver->GetModel(id);
+    };
     std::vector<std::pair<Cube, Cube>> trace;
     trace.reserve(m_k + 1);
     for (int k = 0; k <= m_k; ++k) {
@@ -47,13 +52,13 @@ std::vector<std::pair<Cube, Cube>> KIND::GetCexTrace() {
         Cube inputs;
         for (auto i : m_model.GetModelInputs()) {
             Lit ip = m_model.EnsurePrimeK(MkLit(i), k);
-            const auto value = m_cexSolver->GetModel(VarOf(ip));
+            const auto value = read(VarOf(ip));
             inputs.emplace_back(MkLit(i, (value != T_TRUE) != Sign(ip)));
         }
         Cube latches;
         for (auto l : m_model.GetModelLatches()) {
             Lit lp = m_model.EnsurePrimeK(MkLit(l), k);
-            const auto value = m_cexSolver->GetModel(VarOf(lp));
+            const auto value = read(VarOf(lp));
             latches.emplace_back(MkLit(l, (value != T_TRUE) != Sign(lp)));
         }
         trace.emplace_back(inputs, latches);
@@ -63,6 +68,9 @@ std::vector<std::pair<Cube, Cube>> KIND::GetCexTrace() {
 }
 
 void KIND::Init() {
+    // Both solvers register this bound before their own query. Difference
+    // variables belong only to induction clauses and are never read as state.
+    m_maxVar = m_model.NumVar();
     m_k = 0;
     m_safeK = 1;
     m_checkResult = CheckResult::Unknown;
@@ -143,6 +151,7 @@ bool KIND::CheckBaseCase() {
     AddConstraintsK(m_baseSolver, m_k);
 
     Lit k_bad = GetBadK(m_k);
+    m_baseSolver->EnsureMaxVar(m_maxVar);
     LOG_L(m_log, 3, "Assumption: ", ToSigned(k_bad));
     bool sat = m_baseSolver->Solve(Cube{k_bad});
     if (sat) {
@@ -160,6 +169,7 @@ bool KIND::CheckInductiveStep() {
     AddConstraintsK(m_indSolver, m_k);
 
     Lit k_bad = GetBadK(m_k);
+    m_indSolver->EnsureMaxVar(m_maxVar);
     LOG_L(m_log, 3, "Assumption: ", ToSigned(k_bad));
     bool sat = m_indSolver->Solve(Cube{k_bad});
     if (!sat) {
@@ -307,8 +317,8 @@ void KIND::AddStateDisequality(std::shared_ptr<SATSolver> solver, int i, int j) 
     diff_clause.reserve(latches.size());
 
     for (Var latch : latches) {
-        Lit li = m_model.EnsurePrimeK(MkLit(latch), i);
-        Lit lj = m_model.EnsurePrimeK(MkLit(latch), j);
+        Lit li = Unroll(MkLit(latch), i);
+        Lit lj = Unroll(MkLit(latch), j);
         Lit diff = MkLit(GetDiffVar(i, j, latch));
 
         solver->AddClause({li, lj, ~diff});
@@ -350,7 +360,10 @@ std::vector<KIND::StatePairKey> KIND::FindEqualStatePairs(const std::shared_ptr<
             for (Var latch : latches) {
                 Lit li = m_model.EnsurePrimeK(MkLit(latch), i);
                 Lit lj = m_model.EnsurePrimeK(MkLit(latch), j);
-                if (solver->GetModel(VarOf(li)) != solver->GetModel(VarOf(lj))) {
+                // A pair with an unknown bit is not known to be equal.
+                if ((m_settings.solver == MCSATSolver::minicore &&
+                     (VarOf(li) > m_maxVar || VarOf(lj) > m_maxVar)) ||
+                    solver->GetModel(VarOf(li)) != solver->GetModel(VarOf(lj))) {
                     equal = false;
                     break;
                 }
@@ -413,20 +426,27 @@ void KIND::GetClausesK(int k, std::vector<Clause> &clauses) {
     for (Clause &ori : original_clauses) {
         Clause cls_k;
         for (Lit v : ori) {
-            cls_k.push_back(m_model.EnsurePrimeK(v, k));
+            cls_k.push_back(Unroll(v, k));
         }
         clauses.push_back(cls_k);
     }
 }
 
+// Only count literals used by the formula, never queries made after SAT.
+Lit KIND::Unroll(Lit lit, int k) {
+    Lit result = m_model.EnsurePrimeK(lit, k);
+    m_maxVar = std::max(m_maxVar, VarOf(result));
+    return result;
+}
+
 Lit KIND::GetBadK(int k) {
-    return m_model.EnsurePrimeK(m_model.GetBad(), k);
+    return Unroll(m_model.GetBad(), k);
 }
 
 Cube KIND::GetConstraintsK(int k) {
     Cube res;
     for (Lit c : m_model.GetConstraints()) {
-        res.push_back(m_model.EnsurePrimeK(c, k));
+        res.push_back(Unroll(c, k));
     }
     return res;
 }

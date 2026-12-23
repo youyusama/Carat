@@ -12,6 +12,12 @@ class MinicoreSolver : public ISolver, public minicore::Solver {
     MinicoreSolver(Model &m);
     ~MinicoreSolver();
 
+    // Register through id (inclusive), keeping auxiliary IDs above this range.
+    void EnsureMaxVar(Var id) {
+        if (id > m_maxId) m_maxId = id + 1;
+        newVarUntil(static_cast<minicore::Var>(id));
+    }
+
     void AddClause(const Cube &cls) override;
     bool Solve() override;
     bool Solve(const Cube &assumption) override;
