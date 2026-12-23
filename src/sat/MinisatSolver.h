@@ -31,6 +31,7 @@ class MinisatSolver : public ISolver, public Minisat::Solver {
             return T_UNDEF;
         }
     }
+
   protected:
     inline Lit GetLiteral(const Minisat::Lit &l);
     inline Minisat::Lit GetLit(int id) {

@@ -1,8 +1,6 @@
 // created by Jianwen Li
 // Kissat API for BMC
 #include "KissatSolver.h"
-#include <cstdlib>
-#include <iostream>
 
 namespace car {
 KissatSolver::KissatSolver(Model &m) : m_model(m) {
@@ -37,8 +35,7 @@ bool KissatSolver::Solve() {
     } else if (ret == 20) { // unsatisfiable
         return false;
     } else { // UNKNOWN
-        std::cerr << "Kissat solve returned unknown status: " << ret << '\n';
-        std::exit(1);
+        throw std::runtime_error("Kissat returned unknown");
     }
 }
 

@@ -33,7 +33,6 @@ class CadicalSolver : public ISolver, public CaDiCaL::Solver {
   protected:
     Model &m_model;
     Var m_maxId;
-    std::vector<Lit> m_assumptions;
     std::vector<Lit> m_tempClause;
 };
 

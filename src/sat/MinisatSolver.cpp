@@ -1,5 +1,6 @@
 #include "MinisatSolver.h"
 #include <algorithm>
+#include <stdexcept>
 
 namespace car {
 MinisatSolver::MinisatSolver(Model &m) : m_model(m) {
@@ -10,25 +11,22 @@ MinisatSolver::MinisatSolver(Model &m) : m_model(m) {
 MinisatSolver::~MinisatSolver() {}
 
 bool MinisatSolver::Solve() {
+    return Solve(Cube{});
+}
+
+bool MinisatSolver::Solve(const Cube &assumption) {
+    m_assumptions.clear();
+    for (Lit lit : assumption) m_assumptions.push(GetLit(lit));
     ClearFailed();
     if (m_tempVar != 0) m_assumptions.push(GetLit(m_tempVar));
     Minisat::lbool result = solveLimited(m_assumptions);
     if (result == Minisat::l_True) {
         return true;
     } else {
-        assert(result == Minisat::l_False);
+        if (result != Minisat::l_False) throw std::runtime_error("MiniSat returned unknown");
         CacheFailed();
         return false;
     }
-}
-
-
-bool MinisatSolver::Solve(const Cube &assumption) {
-    m_assumptions.clear();
-    for (auto it : assumption) {
-        m_assumptions.push(GetLit(it));
-    }
-    return Solve();
 }
 
 

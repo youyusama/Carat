@@ -1,5 +1,6 @@
 #include "CadicalSolver.h"
 #include <algorithm>
+#include <stdexcept>
 
 namespace car {
 CadicalSolver::CadicalSolver(Model &m) : m_model(m) {
@@ -10,7 +11,11 @@ CadicalSolver::CadicalSolver(Model &m) : m_model(m) {
 CadicalSolver::~CadicalSolver() {}
 
 bool CadicalSolver::Solve() {
-    for (auto it : m_assumptions) {
+    return Solve(Cube{});
+}
+
+bool CadicalSolver::Solve(const Cube &assumption) {
+    for (Lit it : assumption) {
         assume(ToSigned(it));
     }
     if (m_tempClause.size() > 0) {
@@ -23,16 +28,9 @@ bool CadicalSolver::Solve() {
     if (result == 10) {
         return true;
     } else {
-        assert(result == 20);
+        if (result != 20) throw std::runtime_error("CaDiCaL returned unknown");
         return false;
     }
-}
-
-
-bool CadicalSolver::Solve(const Cube &assumption) {
-    m_assumptions.clear();
-    m_assumptions = assumption;
-    return Solve();
 }
 
 

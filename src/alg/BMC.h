@@ -19,9 +19,9 @@ class BMC : public BaseAlg {
   private:
     bool Check();
     bool CheckNonIncremental();
-    void CNFGen();
+    bool CNFGen();
     std::string GetCNFPath(int k) const;
-    void WriteDimacs(const std::vector<Clause> &clauses, const std::string &path) const;
+    bool WriteDimacs(const std::vector<Clause> &clauses, const std::string &path) const;
     Settings m_settings;
     Log &m_log;
     Model &m_model;

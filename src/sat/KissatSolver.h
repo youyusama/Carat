@@ -34,7 +34,7 @@ class KissatSolver : public ISolver {
 
     inline Tbool GetModel(Var id) override {
         int val = kissat_value(m_solver, id);
-        assert(val != 0);
+        if (!val) return T_UNDEF; // unused port in this unrolling
         if (val < 0) {
             return T_FALSE;
         } else {

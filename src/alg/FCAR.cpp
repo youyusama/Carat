@@ -1096,7 +1096,7 @@ void FCAR::BuildCEXTrace() {
     auto slv = std::make_shared<SATSolver>(m_model, MCSATSolver::minicore);
     slv->AddTrans();
     slv->AddConstraints();
-    for (int i = 0; i < m_cexTrace.size() - 1; i++) {
+    for (size_t i = 0; i + 1 < m_cexTrace.size(); ++i) {
         LOG_L(m_log, 3, "Inputs: ", CubeToStr(m_cexTrace[i].first));
         LOG_L(m_log, 3, "Latches: ", CubeToStr(m_cexTrace[i].second));
         Cube assumption = m_cexTrace[i].first;
@@ -1104,12 +1104,16 @@ void FCAR::BuildCEXTrace() {
                           m_cexTrace[i].second.begin(), m_cexTrace[i].second.end());
         bool sat = slv->Solve(assumption);
         assert(sat);
+        // The first cube may omit free initial latches through generalization.
+        if (i == 0) m_cexTrace.front().second = slv->GetAssignment(false).second;
         auto p = slv->GetAssignment(true);
         bool included = includes(p.second.begin(), p.second.end(),
                                  m_cexTrace[i + 1].second.begin(),
                                  m_cexTrace[i + 1].second.end());
         assert(included);
-        m_cexTrace[i + 1].second = p.second;
+        // Retain the input completion used to compute these successor latches.
+        m_cexTrace[i].first = std::move(p.first);
+        m_cexTrace[i + 1].second = std::move(p.second);
     }
     LOG_L(m_log, 3, "Inputs: ", CubeToStr(m_cexTrace.back().first));
     LOG_L(m_log, 3, "Latches: ", CubeToStr(m_cexTrace.back().second));

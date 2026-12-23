@@ -124,6 +124,14 @@ bool BCAR::Check() {
         LOG_L(m_log, 2, "Working Stack Size: ", working_stack.size());
 
         std::shared_ptr<State> start_state = EnumerateStartState();
+        // The very first query is exactly I & T & constraints, before
+        // learning any blocking clause. ImmediateSatisfiable already ruled
+        // out a bad initial state. The empty frame denotes the false invariant.
+        if (m_k == 0 && !start_state) {
+            LOG_L(m_log, 1, "No legal initial transition");
+            m_overSequence->SetInvariantLevel(0);
+            return true;
+        }
 
         while (start_state != nullptr) {
             LOG_L(m_log, 2, "State from StartSolver: ", CubeToStrShort(start_state->latches));
@@ -430,7 +438,8 @@ std::shared_ptr<State> BCAR::EnumerateStartState() {
     [[maybe_unused]] auto scoped = m_log.Section("FC_StartEnum");
     {
         [[maybe_unused]] auto sat_scope = m_log.Section("SAT_BC_Start");
-        if (!m_startSolver->Solve()) return nullptr;
+        // The earlier immediate check assumed bad. Enumerate *all* starts.
+        if (!m_startSolver->Solve(Cube{})) return nullptr;
     }
 
     // initial state
