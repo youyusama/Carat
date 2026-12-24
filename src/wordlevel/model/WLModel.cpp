@@ -1,11 +1,11 @@
 #include "WLModel.h"
 
-#include "Btor2Frontend.h"
-#include "Bitblastor.h"
-#include "PackageResize.h"
 #include "ArraySimplifier.h"
-#include "WLSimulator.h"
+#include "Bitblastor.h"
+#include "Btor2Frontend.h"
 #include "Log.h"
+#include "PackageResize.h"
+#include "WLSimulator.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -58,6 +58,7 @@ Btor2IR ReduceToPropertyCoi(const Btor2IR &ir) {
     }
 
     Btor2IR output;
+    output.ReserveFreshIdsAfter(ir);
     std::unordered_set<int64_t> copiedSorts;
     const auto copySort = [&](auto &&self, int64_t sortId) -> void {
         if (!sortId || !copiedSorts.insert(sortId).second) return;
@@ -85,7 +86,9 @@ Btor2IR ReduceToPropertyCoi(const Btor2IR &ir) {
 
 WLModel::WLModel(const Settings &settings, Log &log)
     : m_sourceIr(Btor2Frontend::LoadIR(settings.aigFilePath)),
-      m_disableCoi(settings.wlDisableCoi), m_log(log) {
+      m_disableCoi(settings.wlDisableCoi),
+      m_disableArraySimplify(settings.wlDisableArraySimplify),
+      m_log(log) {
     m_sourceIr.ValidateSupportedArrays();
 }
 
@@ -94,7 +97,7 @@ WLModel::~WLModel() = default;
 const Btor2IR &WLModel::PropertyIR() const {
     if (!m_propertyIr) {
         auto property = m_disableCoi ? m_sourceIr : ReduceToPropertyCoi(m_sourceIr);
-        if (property.HasArrays()) {
+        if (!m_disableArraySimplify && property.HasArrays()) {
             m_arraySimplifier = std::make_unique<ArraySimplifier>(property);
             const auto &stats = m_arraySimplifier->Stats();
             LOG_L(m_log, 1, "word-level array simplification: comparisons=", stats.comparisonsBefore,

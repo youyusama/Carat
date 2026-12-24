@@ -45,6 +45,7 @@ struct Settings {
     std::string aigFilePath;
     std::string witnessOutputDir = "";
     bool wlDisableCoi = false;
+    bool wlDisableArraySimplify = false;
     bool wlDisablePackageResize = false;
     bool wlValidateAigTrace = false;
     CoverageMode wlCoverage = CoverageMode::GC;

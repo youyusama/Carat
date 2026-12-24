@@ -25,6 +25,10 @@ bool ParseSettings(int argc, char **argv, Settings &settings) {
                  "Disable word-level property COI reduction")
         ->default_val(false);
 
+    app.add_flag("--wl-no-array-simplify", settings.wlDisableArraySimplify,
+                 "Disable word-level array simplification")
+        ->default_val(false);
+
     app.add_flag("--wl-no-package-resize", settings.wlDisablePackageResize,
                  "Disable word-level package resizing")
         ->default_val(false);

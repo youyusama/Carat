@@ -25,6 +25,7 @@ class WLModel {
   private:
     Btor2IR m_sourceIr;
     bool m_disableCoi;
+    bool m_disableArraySimplify;
     Log &m_log;
     mutable std::unique_ptr<ArraySimplifier> m_arraySimplifier;
     mutable std::unique_ptr<Btor2IR> m_propertyIr;
