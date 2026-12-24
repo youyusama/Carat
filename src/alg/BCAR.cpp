@@ -211,9 +211,9 @@ bool BCAR::Check() {
                 auto lemma_ids = m_overSequence->FrameIds(i);
                 for (auto lemma_id : lemma_ids) {
                     if (m_overSequence->Contains(lemma_id, i + 1)) continue; // propagated
-                    const Cube &uc = m_overSequence->CubeOf(lemma_id);
-                    if (Propagate(uc, i))
-                        m_branching->Update(uc);
+                    // Propagate can grow the lemma vector. Only the ID stays valid.
+                    if (Propagate(m_overSequence->CubeOf(lemma_id), i))
+                        m_branching->Update(m_overSequence->CubeOf(lemma_id));
                 }
             }
 
