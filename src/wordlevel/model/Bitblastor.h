@@ -86,7 +86,7 @@ class Bitblastor {
 
 // Standard lowering of an optimized, array-free word-level IR to AIGER.
 std::shared_ptr<aiger> GenerateWLAig(const Btor2IR &ir,
-                                   WordLayout &traceMap);
+                                   WordLayout &traceMap, int64_t firstState = 0);
 
 // Reverse the port mapping of GenerateWLAig into this IR's execution choices.
 // The IR, original AIG and layout must belong to the same bitblast build.

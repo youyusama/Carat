@@ -753,19 +753,27 @@ class PackageSizer {
                     segment.hi - segment.lo == 1)
                     continue;
                 SegmentKey from{node.id, segment.lo};
+                auto &sources = m_feeders[from];
                 switch (node.tag) {
                 case BTOR2_TAG_input:
-                    m_seeds[from].insert(
+                    sources.insert(
                         {SourceVertex::Kind::Input, node.id, segment.lo, -1});
                     break;
                 case BTOR2_TAG_state: {
-                    m_seeds[from].insert(
-                        {SourceVertex::Kind::State, node.id, segment.lo, -1});
-                    auto next = m_analysis.Next().find(node.id);
-                    if (next != m_analysis.Next().end()) {
-                        SegmentView feeder =
-                            m_analysis.SegmentAt(next->second, segment.lo);
-                        AddEdge(from, Key(feeder, next->second));
+                    // A missing init or next introduces a free value. Follow
+                    // both assignments so copies share their original sources.
+                    for (const auto *assignments :
+                         {&m_analysis.Init(), &m_analysis.Next()}) {
+                        const auto it = assignments->find(node.id);
+                        if (it == assignments->end()) {
+                            sources.insert({SourceVertex::Kind::State,
+                                            node.id, segment.lo, -1});
+                        } else if (it->second != node.id) {
+                            const int64_t value = it->second;
+                            const auto feeder =
+                                m_analysis.SegmentAt(value, segment.lo);
+                            AddEdge(from, Key(feeder, value));
+                        }
                     }
                     break;
                 }
@@ -774,7 +782,7 @@ class PackageSizer {
                         const std::vector<bool> bits = ConstantBits(m_ir, node);
                         const int value = bits[segment.lo] ? 1 : 0;
                         // Equal constants share one comparison-graph vertex.
-                        m_seeds[from].insert(
+                        sources.insert(
                             {SourceVertex::Kind::Constant, 0, 0, value});
                     } else if (node.tag == BTOR2_TAG_ite) {
                         AddEdge(from,
@@ -809,7 +817,6 @@ class PackageSizer {
     }
 
     void ComputeFeeders() {
-        for (const auto &[key, seed] : m_seeds) m_feeders[key] = seed;
         bool changed = true;
         while (changed) {
             changed = false;
@@ -825,53 +832,39 @@ class PackageSizer {
         }
     }
 
-    std::set<SourceVertex> ReplaceInitializedStates(
-        const std::set<SourceVertex> &sources) const {
-        std::set<SourceVertex> result;
-        for (const SourceVertex &source : sources) {
-            if (source.kind != SourceVertex::Kind::State) {
-                result.insert(source);
-                continue;
-            }
-            auto init = m_analysis.Init().find(source.nodeId);
-            if (init == m_analysis.Init().end()) {
-                result.insert(source);
-                continue;
-            }
-            const SegmentView initSegment =
-                m_analysis.SegmentAt(init->second, source.lo);
-            auto feeders = m_feeders.find(Key(initSegment, init->second));
-            if (feeders != m_feeders.end() && feeders->second.size() == 1 &&
-                feeders->second.begin()->kind == SourceVertex::Kind::Constant)
-                result.insert(*feeders->second.begin());
-            else
-                result.insert(source);
-        }
-        return result;
-    }
-
     void BuildComparisonGraphs() {
+        // All feeder edges stay within a class. A union (e.g. an ITE)
+        // could otherwise hide a branch with no resolved source.
+        for (const auto &[key, sources] : m_feeders) {
+            if (sources.empty()) {
+                const auto segment = m_analysis.SegmentAt(key.nodeId, key.lo);
+                m_graphs[segment.classId].simple = false;
+            }
+        }
+
+        const auto onlyConstants = [](const auto &sources) {
+            return std::all_of(
+                sources.begin(), sources.end(), [](const SourceVertex &source) {
+                    return source.kind == SourceVertex::Kind::Constant;
+                });
+        };
         for (const auto &[lhsId, rhsId] : m_analysis.Comparisons()) {
             const auto lhsSegments = m_analysis.Ranges(lhsId);
             for (const SegmentView &lhs : lhsSegments) {
                 if (m_analysis.IsFixedWidth(lhs) ||
                     lhs.hi - lhs.lo == 1)
                     continue;
-                const SegmentView rhs = m_analysis.SegmentAt(rhsId, lhs.lo);
-                auto lhsRaw = m_feeders[Key(lhs, lhsId)];
-                auto rhsRaw = m_feeders[Key(rhs, rhsId)];
-                auto onlyStateOrConstant = [](const auto &set) {
-                    return std::all_of(
-                        set.begin(), set.end(), [](const SourceVertex &source) {
-                            return source.kind != SourceVertex::Kind::Input;
-                        });
-                };
                 ComparisonGraph &graph = m_graphs[lhs.classId];
-                graph.simple = graph.simple &&
-                               (onlyStateOrConstant(lhsRaw) ||
-                                onlyStateOrConstant(rhsRaw));
-                const auto left = ReplaceInitializedStates(lhsRaw);
-                const auto right = ReplaceInitializedStates(rhsRaw);
+                if (!graph.simple) continue;
+                const SegmentView rhs = m_analysis.SegmentAt(rhsId, lhs.lo);
+                const auto &left = m_feeders.at(Key(lhs, lhsId));
+                const auto &right = m_feeders.at(Key(rhs, rhsId));
+                // Each free value must retain its comparisons to constants
+                // through all copies, including those in later frames.
+                if (!onlyConstants(left) && !onlyConstants(right)) {
+                    graph.simple = false;
+                    continue;
+                }
                 graph.vertices.insert(left.begin(), left.end());
                 graph.vertices.insert(right.begin(), right.end());
                 for (const SourceVertex &a : left) {
@@ -948,7 +941,6 @@ class PackageSizer {
     const Btor2IR &m_ir;
     const SegmentAnalyzer &m_analysis;
     std::map<SegmentKey, std::set<SegmentKey>> m_edges;
-    std::map<SegmentKey, std::set<SourceVertex>> m_seeds;
     std::map<SegmentKey, std::set<SourceVertex>> m_feeders;
     std::unordered_map<size_t, ComparisonGraph> m_graphs;
 };
@@ -1349,6 +1341,13 @@ PackageResize::PackageResize(const Btor2IR &ir) {
 
     Rewriter rewriter(*this, normalized, analyzer, widths);
     m_ir = rewriter.Run();
+}
+
+int64_t PackageResize::BooleanState(int64_t sourceId) const {
+    for (const auto &port : m_states)
+        if (port.nodeId == sourceId && port.width == 1 && port.segments.size() == 1)
+            return port.segments.front().nodeId;
+    throw std::runtime_error("missing one-bit state after package resizing");
 }
 
 void PackageResize::RestorePorts(

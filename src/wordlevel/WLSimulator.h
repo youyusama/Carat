@@ -25,6 +25,8 @@ class WLSimulator {
         std::string reason;
     };
 
+    // The simulator indexes and validates the IR once. It must remain alive
+    // and unchanged for the lifetime of this simulator.
     explicit WLSimulator(const Btor2IR &ir);
     ~WLSimulator();
 
@@ -36,7 +38,7 @@ class WLSimulator {
         std::vector<bool> bad;
     };
 
-    // A view of the current execution frame, valid only during onFrame. Queries
+    // A view valid only inside the current onFrame or onArrayOp call. Queries
     // share the executor's caches and see the same overrides as property/next
     // evaluation. Returned values are owned copies.
     class Frame {
@@ -55,6 +57,10 @@ class WLSimulator {
         // fixed while all dependent expressions and successor states recompute.
         std::vector<std::unordered_map<int64_t, BitVector>> overrides;
         std::function<void(size_t, const Frame &)> onFrame;
+        // Called on positive read and array eq/neq nodes after evaluating
+        // their operands, including during init. Verify never uses callbacks.
+        std::function<BitVector(size_t, const Btor2IRNode &, const BitVector &,
+                                const Frame &)> onArrayOp;
     };
 
     // Execute any supported IR. Property outcomes are reported, not assumed.

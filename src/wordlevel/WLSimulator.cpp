@@ -1,11 +1,13 @@
 #include "WLSimulator.h"
+#include "ArrayDomain.h"
 #include "BitVector.h"
 
 #include <btorsim/btorsimbv.h>
 
+#include <cassert>
+#include <exception>
 #include <limits>
 #include <memory>
-#include <set>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -13,49 +15,47 @@ namespace car {
 
 class WLSimulator::Impl {
   public:
-    struct BitValue {
-        BitVector value;
-
-        static BitValue Zero(unsigned width) {
-            return {BitVector::Zero(width)};
-        }
-        static BitValue FromUInt64(unsigned width, uint64_t value) {
-            return {BitVector::FromUInt64(width, value)};
-        }
-        static BitValue FromBool(bool value) {
-            return {value ? BitVector::One(1) : BitVector::Zero(1)};
-        }
-        unsigned Width() const { return value.Width(); }
-        bool IsOne() const { return value.Width() == 1 && value.IsOne(); }
-        bool IsZero() const { return value.IsZero(); }
-    };
-
     struct ArrayStorage {
         unsigned indexWidth{0};
         unsigned elementWidth{0};
-        BitValue defaultValue;
-        std::unordered_map<std::string, BitValue> entries;
+        BitVector defaultValue;
+        std::unordered_map<std::string, BitVector> entries;
+    };
+
+    // Immutable sparse roots can be shared by a copy or an ite. Keep writes
+    // as a frame-local chain so a deep store term needs one entry per write
+    // instead of copying the complete accumulated array at each intermediate.
+    struct Write {
+        size_t previous;
+        std::string address;
+        BitVector data;
     };
 
     struct Value {
-        bool isArray{false};
-        BitValue bits;
-        ArrayStorage array;
+        BitVector bits;
+        std::shared_ptr<const ArrayStorage> array;
+        size_t head{0}; // one-based index into m_writes, zero denotes the root
 
-        static Value BV(BitValue bits) {
-            Value value;
-            value.bits = std::move(bits);
-            return value;
+        static Value BV(BitVector bits) { return {std::move(bits), nullptr}; }
+        static Value Boolean(bool value) {
+            return BV(value ? BitVector::One(1) : BitVector::Zero(1));
         }
         static Value Array(ArrayStorage array) {
-            Value value;
-            value.isArray = true;
-            value.array = std::move(array);
-            return value;
+            return {{}, std::make_shared<const ArrayStorage>(std::move(array))};
         }
+        bool IsTrue() const { return bits.Width() == 1 && bits.IsOne(); }
     };
 
-    explicit Impl(const Btor2IR &ir) : m_ir(ir) { Index(); }
+    explicit Impl(const Btor2IR &ir) : m_ir(ir) {
+        try {
+            m_ir.ValidateSupportedArrays();
+            Index();
+        } catch (const std::exception &) {
+            // Verify classifies unsupported IR separately from broken IR.
+            // Surface the original exception at the same API boundary as before.
+            m_irError = std::current_exception();
+        }
+    }
 
     WLSimulator::VerificationResult Verify(const WLTrace &trace) {
         WLSimulator::VerificationResult result;
@@ -95,40 +95,41 @@ class WLSimulator::Impl {
         explicit CurrentFrame(Impl &execution) : m_execution(execution) {}
 
         BitVector Scalar(int64_t id) const override {
-            auto value = m_execution.EvalConcrete(id);
-            if (value.isArray)
+            const auto &value = m_execution.EvalConcrete(id);
+            if (value.array)
                 m_execution.Fail(VerificationKind::Invalid, id,
                                  "scalar query requires a BV expression");
-            return value.bits.value;
+            return value.bits;
         }
 
         ArrayValue Array(int64_t id) const override {
-            const auto value = m_execution.EvalConcrete(id);
-            if (!value.isArray)
+            const auto value = m_execution.Materialize(m_execution.EvalConcrete(id));
+            if (!value.array)
                 m_execution.Fail(VerificationKind::Invalid, id, "array query requires an array expression");
             ArrayValue result;
-            result.defaultValue = value.array.defaultValue.value;
-            for (const auto &[address, entry] : value.array.entries)
-                result.entries.push_back({BitVector::FromBinary(value.array.indexWidth, address), entry.value});
+            result.defaultValue = value.array->defaultValue;
+            result.entries.reserve(value.array->entries.size());
+            for (const auto &[address, entry] : value.array->entries)
+                result.entries.push_back({BitVector::FromBinary(value.array->indexWidth, address), entry});
             return result;
         }
 
         BitVector ReadArray(int64_t id, const BitVector &address) const override {
-            auto value = m_execution.EvalConcrete(id);
-            if (!value.isArray || address.Width() != value.array.indexWidth)
+            const auto &value = m_execution.EvalConcrete(id);
+            if (!value.array || address == BitVector{} || address.Width() != value.array->indexWidth)
                 m_execution.Fail(VerificationKind::Invalid, id,
                                  "array query sort/width mismatch");
-            return ArrayAt(value.array, address.ToBinary());
+            return m_execution.ReadPoint(value, address.ToBinary());
         }
 
         std::optional<BitVector> FindArrayDifference(
             int64_t lhs, int64_t rhs) const override {
-            auto left = m_execution.EvalConcrete(lhs);
-            auto right = m_execution.EvalConcrete(rhs);
-            if (!left.isArray || !right.isArray)
+            auto left = m_execution.Materialize(m_execution.EvalConcrete(lhs));
+            auto right = m_execution.Materialize(m_execution.EvalConcrete(rhs));
+            if (!left.array || !right.array)
                 m_execution.Fail(VerificationKind::Invalid, lhs,
                                  "array difference requires two arrays");
-            return ArrayDifference(left.array, right.array);
+            return ArrayDifference(*left.array, *right.array);
         }
 
       private:
@@ -147,163 +148,218 @@ class WLSimulator::Impl {
         throw VerificationFailure(kind, reason);
     }
 
-    static bool CoversDomain(size_t count, unsigned width) {
-        return width < std::numeric_limits<size_t>::digits &&
-               count == (size_t{1} << width);
-    }
-
     static const BitVector &ArrayAt(const ArrayStorage &array,
                                      const std::string &address) {
         auto it = array.entries.find(address);
-        return it == array.entries.end() ? array.defaultValue.value : it->second.value;
+        return it == array.entries.end() ? array.defaultValue : it->second;
     }
 
-    // Search only the explicit union and its first gap. Fixed-width binary
-    // strings sort by unsigned address, including addresses wider than uint64_t.
-    // Different defaults are irrelevant when the explicit union covers the
-    // whole domain, so never use a default mismatch alone as a witness.
-    static std::optional<BitVector> ArrayDifference(const ArrayStorage &lhs,
-                                                     const ArrayStorage &rhs) {
-        if (lhs.indexWidth != rhs.indexWidth || lhs.elementWidth != rhs.elementWidth)
-            throw std::runtime_error("array comparison sort mismatch");
-        std::set<std::string> addresses;
-        for (const auto &[address, value] : lhs.entries) addresses.insert(address);
-        for (const auto &[address, value] : rhs.entries) addresses.insert(address);
-        const bool differentDefaults = lhs.defaultValue.value != rhs.defaultValue.value;
-        std::string gap(lhs.indexWidth, '0');
-        bool exhausted = false;
-        for (const auto &address : addresses) {
-            if (differentDefaults && address != gap)
-                return BitVector::FromBinary(lhs.indexWidth, gap);
-            if (ArrayAt(lhs, address) != ArrayAt(rhs, address))
-                return BitVector::FromBinary(lhs.indexWidth, address);
-            if (differentDefaults) {
-                // Increment without narrowing the index to a machine integer.
-                size_t bit = gap.size();
-                while (bit && gap[bit - 1] == '1') gap[--bit] = '0';
-                if (bit) gap[bit - 1] = '1';
-                else exhausted = true;
-            }
+    const BitVector &ReadPoint(const Value &value, const std::string &address) const {
+        for (size_t i = value.head; i; i = m_writes[i - 1].previous) {
+            const auto &write = m_writes[i - 1];
+            if (write.address == address) return write.data;
         }
-        if (differentDefaults && !exhausted)
-            return BitVector::FromBinary(lhs.indexWidth, gap);
-        return std::nullopt;
+        return ArrayAt(*value.array, address);
     }
 
-    Value TraceArray(int64_t id, const ArrayValue &value) {
-        ArrayStorage array = NewArray(id);
-        for (const auto &entry : value.entries) {
-            if (entry.index.Width() != array.indexWidth ||
-                entry.value.Width() != array.elementWidth)
-                Fail(VerificationKind::Invalid, id, "array entry width mismatch");
-            auto [it, inserted] = array.entries.emplace(
-                entry.index.ToBinary(), BitValue{entry.value});
-            if (!inserted && it->second.value != entry.value)
-                Fail(VerificationKind::Invalid, id, "conflicting duplicate array entries");
+    // No frame-local index may escape in a state value. Flatten at the
+    // boundary, or on demand for extensional equality / a full array query.
+    Value Materialize(const Value &value) const {
+        if (!value.head) return value;
+        auto array = *value.array;
+        std::vector<size_t> chain;
+        for (size_t i = value.head; i; i = m_writes[i - 1].previous)
+            chain.push_back(i - 1);
+        for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+            const auto &write = m_writes[*it];
+            array.entries[write.address] = write.data;
         }
-        if (!value.defaultValue && !CoversDomain(array.entries.size(), array.indexWidth) &&
-            m_missing == WLSimulator::MissingChoices::Reject)
-            Fail(VerificationKind::Incomplete, id, "array assignment is not total");
-        if (value.defaultValue && value.defaultValue->Width() != array.elementWidth)
-            Fail(VerificationKind::Invalid, id, "array default width mismatch");
-        array.defaultValue = {
-            value.defaultValue.value_or(BitVector::Zero(array.elementWidth))};
         return Value::Array(std::move(array));
     }
 
-    Value TraceValue(int64_t id, bool state) {
-        const auto &step = m_candidateTrace->steps.at(m_time);
-        if (IsArraySort(m_ir.Node(id).sortId)) {
-            const auto &values = state ? step.arrayStateValues : step.arrayInputValues;
-            auto it = values.find(id);
-            if (it == values.end()) {
-                if (m_missing == WLSimulator::MissingChoices::Zero) return Value::Array(NewArray(id));
-                Fail(VerificationKind::Incomplete, id, "missing concrete array choice");
-            }
-            return TraceArray(id, it->second);
-        }
-        const auto &values = state ? step.stateValues : step.inputValues;
-        auto it = values.find(id);
-        if (it == values.end()) {
-            if (m_missing == WLSimulator::MissingChoices::Zero) return Value::BV(BitValue::Zero(NodeWidth(id)));
-            Fail(VerificationKind::Incomplete, id, "missing concrete bit-vector choice");
-        }
-        if (it->second.Width() != NodeWidth(id))
-            Fail(VerificationKind::Invalid, id, "bit-vector width mismatch");
-        return Value::BV({it->second});
-    }
-
-    bool HasTraceState(int64_t id) const {
-        const auto &step = m_candidateTrace->steps.at(m_time);
-        return step.stateValues.count(id) || step.arrayStateValues.count(id);
-    }
-
-    void CheckTracePorts() {
-        // Reject stale/wrong-sort interface IDs rather than silently ignoring them.
-        std::unordered_set<int64_t> ports;
-        const auto check = [&](const auto &values, Btor2Tag tag, bool array) {
-            for (const auto &[id, value] : values) {
-                (void)value;
-                m_verificationNode = id;
-                // Node() throws for unknown IDs; these are malformed candidates,
-                // not an unsupported source operation.
-                try {
-                    m_ir.Node(id);
-                } catch (const std::exception &) {
-                    Fail(VerificationKind::Invalid, id, "unknown concrete trace interface ID");
-                }
-                const auto &node = m_ir.Node(id);
-                if (id <= 0 || node.tag != tag || IsArraySort(node.sortId) != array ||
-                    !ports.insert(id).second)
-                    Fail(VerificationKind::Invalid, id, "invalid concrete trace interface");
-                TraceValue(id, tag == BTOR2_TAG_state);
-            }
-        };
-        const auto &step = m_candidateTrace->steps.at(m_time);
-        check(step.inputValues, BTOR2_TAG_input, false);
-        check(step.arrayInputValues, BTOR2_TAG_input, true);
-        check(step.stateValues, BTOR2_TAG_state, false);
-        check(step.arrayStateValues, BTOR2_TAG_state, true);
-        for (int64_t id : m_allInputs) TraceValue(id, false);
-    }
-
-    Value InitialState(int64_t id) {
-        auto known = m_state.find(id);
-        if (known != m_state.end()) return known->second;
-        auto init = m_init.find(id);
-        if (init == m_init.end())
-            return m_state.emplace(id, TraceValue(id, true)).first->second;
-        if (!m_initializing.insert(id).second)
-            Fail(VerificationKind::Incomplete, id,
-                 "cyclic initialization needs an explicit concrete state choice");
-        Value value = EvalConcrete(init->second);
-        if (IsArraySort(m_ir.Node(id).sortId) && !value.isArray)
-            value = Value::Array(NewUniformArray(id, value.bits));
-        m_initializing.erase(id);
-        m_state.emplace(id, value);
-        return value;
+    static void CheckArraySorts(const ArrayStorage &lhs, const ArrayStorage &rhs) {
+        if (lhs.indexWidth != rhs.indexWidth || lhs.elementWidth != rhs.elementWidth)
+            throw std::runtime_error("array comparison sort mismatch");
     }
 
     static bool ArraysEqual(const ArrayStorage &lhs, const ArrayStorage &rhs) {
-        if (lhs.indexWidth != rhs.indexWidth || lhs.elementWidth != rhs.elementWidth)
-            throw std::runtime_error("array comparison sort mismatch");
-        std::unordered_set<std::string> addresses;
-        for (const auto &[address, value] : lhs.entries) addresses.insert(address);
-        for (const auto &[address, value] : rhs.entries) addresses.insert(address);
-        for (const auto &address : addresses)
-            if (ArrayAt(lhs, address) != ArrayAt(rhs, address)) return false;
-        return CoversDomain(addresses.size(), lhs.indexWidth) ||
-               lhs.defaultValue.value == rhs.defaultValue.value;
+        if (&lhs == &rhs) return true;
+        CheckArraySorts(lhs, rhs);
+        size_t covered = lhs.entries.size();
+        for (const auto &[address, value] : lhs.entries)
+            if (value != ArrayAt(rhs, address)) return false;
+        for (const auto &[address, value] : rhs.entries) {
+            if (lhs.entries.count(address)) continue;
+            if (value != lhs.defaultValue) return false;
+            ++covered;
+        }
+        return lhs.defaultValue == rhs.defaultValue || arrays::AtCapacity(covered, lhs.indexWidth);
+    }
+
+    static std::optional<BitVector> ArrayDifference(const ArrayStorage &lhs,
+                                                    const ArrayStorage &rhs) {
+        if (&lhs == &rhs) return std::nullopt;
+        CheckArraySorts(lhs, rhs);
+        if (lhs.defaultValue != rhs.defaultValue) {
+            // The first gap is a difference, so this visits at most the
+            // explicit union plus one address, even for wide indices.
+            std::string address(lhs.indexWidth, '0');
+            do {
+                if (ArrayAt(lhs, address) != ArrayAt(rhs, address))
+                    return BitVector::FromBinary(lhs.indexWidth, address);
+            } while (arrays::NextAddress(address));
+            return std::nullopt;
+        }
+
+        // With equal defaults, find the least explicit difference without sorting.
+        const std::string *first = nullptr;
+        auto scan = [&](const ArrayStorage &a, const ArrayStorage &b) {
+            for (const auto &[address, value] : a.entries)
+                if ((!first || address < *first) && value != ArrayAt(b, address))
+                    first = &address;
+        };
+        scan(lhs, rhs);
+        scan(rhs, lhs);
+        if (!first) return std::nullopt;
+        return BitVector::FromBinary(lhs.indexWidth, *first);
     }
 
     static bool ValuesEqual(const Value &lhs, const Value &rhs) {
-        return lhs.isArray == rhs.isArray &&
-               (lhs.isArray ? ArraysEqual(lhs.array, rhs.array) : lhs.bits.value == rhs.bits.value);
+        return bool(lhs.array) == bool(rhs.array) &&
+               (lhs.array ? ArraysEqual(*lhs.array, *rhs.array) : lhs.bits == rhs.bits);
     }
 
-    void CheckOptions() {
+    const Btor2IRSort &PortSort(int64_t id, Btor2Tag tag, Btor2SortTag kind) {
+        if (id <= 0)
+            Fail(VerificationKind::Invalid, id, "invalid concrete trace interface");
+        const Btor2IRNode *node;
+        try {
+            node = &m_ir.Node(id);
+        } catch (const std::runtime_error &) {
+            Fail(VerificationKind::Invalid, id, "unknown concrete trace interface ID");
+        }
+        if (node->tag != tag || !node->sortId)
+            Fail(VerificationKind::Invalid, id, "invalid concrete trace interface");
+        const auto &sort = m_ir.Sort(node->sortId);
+        if (sort.tag != kind) Fail(VerificationKind::Invalid, id, "invalid concrete trace interface sort");
+        return sort;
+    }
+
+    Value TraceArray(int64_t id, const Btor2IRSort &sort, const ArrayValue &value) {
+        ArrayStorage array;
+        array.indexWidth = m_ir.Sort(sort.indexSort).width;
+        array.elementWidth = m_ir.Sort(sort.elementSort).width;
+        array.entries.reserve(value.entries.size());
+        for (const auto &entry : value.entries) {
+            if (entry.index == BitVector{} || entry.index.Width() != array.indexWidth ||
+                entry.value == BitVector{} || entry.value.Width() != array.elementWidth)
+                Fail(VerificationKind::Invalid, id, "array entry width mismatch");
+            auto [it, inserted] = array.entries.try_emplace(entry.index.ToBinary(), entry.value);
+            if (!inserted && it->second != entry.value)
+                Fail(VerificationKind::Invalid, id, "conflicting duplicate array entries");
+        }
+        if (value.defaultValue) {
+            if (*value.defaultValue == BitVector{} || value.defaultValue->Width() != array.elementWidth)
+                Fail(VerificationKind::Invalid, id, "array default width mismatch");
+            array.defaultValue = *value.defaultValue;
+        } else {
+            if (m_missing == MissingChoices::Reject &&
+                !arrays::AtCapacity(array.entries.size(), array.indexWidth))
+                Fail(VerificationKind::Incomplete, id, "array assignment is not total");
+            array.defaultValue = BitVector::Zero(array.elementWidth);
+        }
+        return Value::Array(std::move(array));
+    }
+
+    Value MissingChoice(int64_t id) {
+        const auto &sort = m_ir.Sort(m_ir.Node(id).sortId);
+        const bool array = sort.tag == BTOR2_TAG_SORT_array;
+        if (m_missing == MissingChoices::Reject)
+            Fail(VerificationKind::Incomplete, id, array ? "missing concrete array choice"
+                                                         : "missing concrete bit-vector choice");
+        if (!array) return Value::BV(BitVector::Zero(sort.width));
+        const auto width = m_ir.Sort(sort.elementSort).width;
+        return Value::Array({m_ir.Sort(sort.indexSort).width, width, BitVector::Zero(width), {}});
+    }
+
+    // The four maps have disjoint legal ID sets. Once validated, each
+    // supplied value directly seeds this frame's evaluation cache.
+    void LoadTracePorts(const WLTraceStep &step) {
+        const auto loadScalars = [&](const auto &values, Btor2Tag tag) {
+            for (const auto &[id, value] : values) {
+                const auto &sort = PortSort(id, tag, BTOR2_TAG_SORT_bitvec);
+                if (value == BitVector{} || value.Width() != sort.width)
+                    Fail(VerificationKind::Invalid, id, "bit-vector width mismatch");
+                m_cache.emplace(id, Value::BV(value));
+            }
+        };
+        const auto loadArrays = [&](const auto &values, Btor2Tag tag) {
+            for (const auto &[id, value] : values) {
+                const auto &sort = PortSort(id, tag, BTOR2_TAG_SORT_array);
+                m_cache.emplace(id, TraceArray(id, sort, value));
+            }
+        };
+        loadScalars(step.inputValues, BTOR2_TAG_input);
+        loadArrays(step.arrayInputValues, BTOR2_TAG_input);
+        loadScalars(step.stateValues, BTOR2_TAG_state);
+        loadArrays(step.arrayStateValues, BTOR2_TAG_state);
+        if (step.inputValues.size() + step.arrayInputValues.size() != m_allInputs.size()) {
+            for (int64_t id : m_allInputs)
+                if (!m_cache.count(id)) m_cache.emplace(id, MissingChoice(id));
+        }
+
+        // Fixed scalar overrides may replace inputs, but never excuse missing
+        // or malformed original choices.
+        if (m_options && m_time < m_options->overrides.size())
+            for (const auto &[id, value] : m_options->overrides[m_time])
+                m_cache.insert_or_assign(id, Value::BV(value));
+    }
+
+    Value InitialValue(int64_t id, const Value &rhs) const {
+        if (!rhs.array && IsArraySort(m_ir.Node(id).sortId))
+            return Value::Array(NewUniformArray(id, rhs.bits));
+        return Materialize(rhs);
+    }
+
+    void Initialize(const WLTraceStep &step) {
+        LoadTracePorts(step);
+        // Supplied states seed simultaneous init equations. Only those
+        // candidates need checking; omitted states are computed by construction.
+        for (int64_t id : m_states) EvalConcrete(id);
+        if (step.stateValues.empty() && step.arrayStateValues.empty()) return;
+        for (const auto &[id, expression] : m_init) {
+            if (!step.stateValues.count(id) && !step.arrayStateValues.count(id)) continue;
+            if (!ValuesEqual(m_cache.at(id), InitialValue(id, EvalConcrete(expression))))
+                Fail(VerificationKind::Invalid, id, "initial state violates init");
+        }
+    }
+
+    void Advance(const WLTraceStep &step, std::vector<Value> &successors) {
+        // Materialize every RHS before discarding this frame's write chains.
+        successors.clear();
+        for (const auto &transition : m_next)
+            successors.push_back(Materialize(EvalConcrete(transition.second)));
+        ClearStepCaches();
+        ++m_time;
+        LoadTracePorts(step);
+        for (int64_t id : m_freeNext)
+            if (!m_cache.count(id)) m_cache.emplace(id, MissingChoice(id));
+        for (size_t i = 0; i < m_next.size(); ++i) {
+            const auto id = m_next[i].first;
+            auto [it, inserted] = m_cache.try_emplace(id, std::move(successors[i]));
+            if (!inserted) {
+                if (!ValuesEqual(it->second, successors[i]))
+                    Fail(VerificationKind::Invalid, id, "reported state disagrees with computed transition");
+                it->second = std::move(successors[i]);
+            }
+        }
+    }
+
+    void CheckOptions(size_t frames) {
         if (!m_options) return;
-        if (m_options->overrides.size() > m_candidateTrace->steps.size())
+        if (m_options->onArrayOp && !m_options->overrides.empty())
+            Fail(VerificationKind::Invalid, 0, "dynamic array operations cannot use fixed overrides");
+        if (m_options->overrides.size() > frames)
             Fail(VerificationKind::Invalid, 0, "override frame exceeds trace length");
         for (size_t time = 0; time < m_options->overrides.size(); ++time) {
             m_time = static_cast<unsigned>(time);
@@ -316,7 +372,7 @@ class WLSimulator::Impl {
                     node.tag == BTOR2_TAG_state || node.tag == BTOR2_TAG_init ||
                     node.tag == BTOR2_TAG_next)
                     Fail(VerificationKind::Invalid, id, "override requires a non-state BV expression");
-                if (value.Width() != NodeWidth(id))
+                if (value == BitVector{} || value.Width() != NodeWidth(id))
                     Fail(VerificationKind::Invalid, id, "override width mismatch");
             }
         }
@@ -327,7 +383,6 @@ class WLSimulator::Impl {
     WLSimulator::Execution Execute(const WLTrace &trace, const std::vector<int64_t> &observe,
                                   WLSimulator::MissingChoices missing, bool verify,
                                   const WLSimulator::SimulationOptions *options) {
-        m_candidateTrace = &trace;
         m_options = options;
         m_missing = missing;
         m_time = 0;
@@ -335,98 +390,86 @@ class WLSimulator::Impl {
         struct Cleanup {
             Impl &self;
             ~Cleanup() {
-                self.m_candidateTrace = nullptr;
                 self.m_options = nullptr;
-                self.m_initializing.clear();
                 self.ClearStepCaches();
-                self.m_state.clear();
-                self.m_nextState.clear();
             }
         } cleanup{*this};
-        m_ir.ValidateSupportedArrays();
-        WLSimulator::Execution execution;
-        if (m_candidateTrace->steps.empty())
+        if (m_irError) std::rethrow_exception(m_irError);
+        const auto frames = trace.steps.size();
+        if (!frames)
             Fail(VerificationKind::Incomplete, 0, "concrete trace is empty");
         if (m_badCount != 1)
             Fail(VerificationKind::Unsupported, 0, "concrete verification requires exactly one bad");
-        CheckOptions();
-        m_state.clear();
-        m_initializing.clear();
-        ClearStepCaches();
-        CheckTracePorts();
-        // Supplied initial states are candidates, not trusted assignments. Seed
-        // them together so simultaneous/cyclic init equations can be checked.
-        for (int64_t id : m_states)
-            if (HasTraceState(id)) m_state.emplace(id, TraceValue(id, true));
-        for (int64_t id : m_states) InitialState(id);
-        for (const auto &[id, expression] : m_init) {
-            Value expected = EvalConcrete(expression);
-            if (IsArraySort(m_ir.Node(id).sortId) && !expected.isArray)
-                expected = Value::Array(NewUniformArray(id, expected.bits));
-            if (!ValuesEqual(m_state.at(id), expected))
-                Fail(VerificationKind::Invalid, id, "initial state violates init");
+        if (frames - 1 > std::numeric_limits<unsigned>::max())
+            Fail(VerificationKind::Incomplete, 0, "trace length exceeds the frame number range");
+        CheckOptions(frames);
+        WLSimulator::Execution execution;
+        if (!verify) {
+            execution.constraintsHold.reserve(frames);
+            execution.bad.reserve(frames);
+            execution.observations.reserve(frames);
         }
+        Initialize(trace.steps.front());
+        std::vector<Value> successors;
+        if (frames > 1) successors.reserve(m_next.size());
         for (;;) {
-            ClearStepCaches();
-            for (int64_t id : m_states)
-                if (HasTraceState(id) && !ValuesEqual(m_state.at(id), TraceValue(id, true)))
-                    Fail(VerificationKind::Invalid, id, "reported state disagrees with computed transition");
             bool constraintsHold = true;
             for (int64_t id : m_constraints) {
-                const bool holds = EvalConcrete(id).bits.IsOne();
+                const bool holds = EvalConcrete(id).IsTrue();
                 if (verify && !holds) Fail(VerificationKind::Invalid, id, "constraint is false");
                 constraintsHold &= holds;
             }
-            const bool bad = EvalConcrete(m_bad).bits.IsOne();
+            const bool bad = EvalConcrete(m_bad).IsTrue();
             if (!verify) {
                 execution.constraintsHold.push_back(constraintsHold);
                 execution.bad.push_back(bad);
                 auto &step = execution.observations.emplace_back();
+                if (!observe.empty()) step.reserve(observe.size());
                 for (int64_t id : observe) {
-                    auto value = EvalConcrete(id);
-                    if (value.isArray) Fail(VerificationKind::Invalid, id, "observation requires a BV expression");
-                    step.emplace(id, std::move(value.bits.value));
+                    const auto &value = EvalConcrete(id);
+                    if (value.array) Fail(VerificationKind::Invalid, id, "observation requires a BV expression");
+                    step.emplace(id, value.bits);
                 }
                 if (m_options && m_options->onFrame) {
                     CurrentFrame frame(*this);
                     m_options->onFrame(m_time, frame);
                 }
             }
-            if (m_time + 1 == m_candidateTrace->steps.size()) {
+            if (m_time == frames - 1) {
                 if (verify && !bad)
                     Fail(VerificationKind::Invalid, m_bad, "bad is false in the final frame");
                 break;
             }
-            // Evaluate every RHS in the old state before changing any latch.
-            m_nextState.clear();
-            for (int64_t id : m_states) {
-                auto next = m_next.find(id);
-                if (next != m_next.end()) m_nextState.emplace(id, EvalConcrete(next->second));
-            }
-            ++m_time;
-            CheckTracePorts();
-            for (int64_t id : m_states)
-                if (!m_next.count(id)) m_nextState.emplace(id, TraceValue(id, true));
-            m_state.swap(m_nextState);
+            Advance(trace.steps[m_time + 1], successors);
         }
         return execution;
     }
 
     void Index() {
+        std::unordered_map<int64_t, int64_t> next;
         for (const Btor2IRNode &node : m_ir.Nodes()) {
             switch (node.tag) {
             case BTOR2_TAG_input:
                 m_allInputs.push_back(node.id);
                 break;
             case BTOR2_TAG_state: m_states.push_back(node.id); break;
-            case BTOR2_TAG_init: m_init[node.args[0]] = node.args[1]; break;
-            case BTOR2_TAG_next: m_next[node.args[0]] = node.args[1]; break;
+            case BTOR2_TAG_init:
+            case BTOR2_TAG_next:
+                if (node.args[0] <= 0 || m_ir.Node(node.args[0]).tag != BTOR2_TAG_state)
+                    throw EvaluationError(node, "init/next requires a state");
+                (node.tag == BTOR2_TAG_init ? m_init : next)[node.args[0]] = node.args[1];
+                break;
             case BTOR2_TAG_bad: m_bad = node.args[0]; ++m_badCount; break;
             case BTOR2_TAG_constraint:
                 m_constraints.push_back(node.args[0]);
                 break;
             default: break;
             }
+        }
+        for (auto id : m_states) {
+            const auto it = next.find(id);
+            if (it == next.end()) m_freeNext.push_back(id);
+            else m_next.emplace_back(id, it->second);
         }
     }
 
@@ -438,117 +481,166 @@ class WLSimulator::Impl {
         return m_ir.Sort(m_ir.Node(id).sortId).width;
     }
 
-    unsigned ArrayIndexWidth(int64_t memoryId) const {
-        const Btor2IRSort &sort = m_ir.Sort(m_ir.Node(memoryId).sortId);
-        return m_ir.Sort(sort.indexSort).width;
+    ArrayStorage NewUniformArray(int64_t id, BitVector initial) const {
+        const auto &sort = m_ir.Sort(m_ir.Node(id).sortId);
+        const auto width = m_ir.Sort(sort.elementSort).width;
+        if (initial.Width() != width)
+            throw std::runtime_error("uniform array element width mismatch");
+        return {m_ir.Sort(sort.indexSort).width, width, std::move(initial), {}};
     }
 
-    unsigned ArrayElementWidth(int64_t memoryId) const {
-        const Btor2IRSort &sort = m_ir.Sort(m_ir.Node(memoryId).sortId);
-        return m_ir.Sort(sort.elementSort).width;
+    void ClearStepCaches() {
+        m_cache.clear();
+        m_active.clear();
+        m_writes.clear();
     }
 
-    ArrayStorage NewArray(int64_t stateId) const {
-        ArrayStorage array;
-        array.indexWidth = ArrayIndexWidth(stateId);
-        array.elementWidth = ArrayElementWidth(stateId);
-        array.defaultValue = BitValue::Zero(array.elementWidth);
-        return array;
+    // Resolve only selected ite branches. A state has a same-frame dependency
+    // only while evaluating its missing initializer, never on its next RHS.
+    int64_t MissingDependency(int64_t id) const {
+        if (id < 0) return m_cache.count(-id) ? 0 : -id;
+        const auto &node = m_ir.Node(id);
+        if (node.tag == BTOR2_TAG_state) {
+            auto init = m_init.find(id);
+            if (init != m_init.end() && !m_cache.count(init->second)) return init->second;
+            return 0;
+        }
+        if (node.tag == BTOR2_TAG_ite) {
+            auto condition = m_cache.find(node.args[0]);
+            if (condition == m_cache.end()) return node.args[0];
+            if (condition->second.array)
+                throw EvaluationError(node, "array-valued ite condition");
+            const auto branch = node.args[condition->second.IsTrue() ? 1 : 2];
+            return m_cache.count(branch) ? 0 : branch;
+        }
+        for (uint32_t i = 0; i < node.OperandCount(); ++i)
+            if (!m_cache.count(node.args.at(i))) return node.args[i];
+        return 0;
     }
 
-    ArrayStorage NewUniformArray(int64_t stateId, BitValue initial) const {
-        ArrayStorage array = NewArray(stateId);
-        array.defaultValue = std::move(initial);
-        return array;
-    }
-
-    void ClearStepCaches() { m_cache.clear(); }
-
-    Value EvalConcrete(int64_t id) {
-        auto found = m_cache.find(id);
-        if (found != m_cache.end()) return found->second;
-        Value result = EvalUncached(id);
-        m_cache.emplace(id, result);
-        return result;
+    // Use an explicit stack for deep mixed write / read / scalar DAGs.
+    // m_active spans nested Frame queries from onArrayOp as well.
+    const Value &EvalConcrete(int64_t id) {
+        auto known = m_cache.find(id);
+        if (known != m_cache.end()) return known->second;
+        std::vector<int64_t> pending;
+        const auto push = [&](int64_t ref) {
+            if (!ref || ref == std::numeric_limits<int64_t>::min())
+                throw std::runtime_error("invalid IR reference");
+            if (!m_active.insert(ref).second)
+                Fail(VerificationKind::Incomplete, ref,
+                     "cyclic value, initialization or array callback dependency");
+            pending.push_back(ref);
+        };
+        push(id);
+        while (!pending.empty()) {
+            const auto ref = pending.back();
+            m_verificationNode = ref < 0 ? -ref : ref;
+            if (auto child = MissingDependency(ref)) {
+                push(child);
+                continue;
+            }
+            m_cache.emplace(ref, EvalUncached(ref));
+            m_active.erase(ref);
+            pending.pop_back();
+        }
+        return m_cache.at(id);
     }
 
     Value EvalUncached(int64_t signedId) {
-        m_verificationNode = signedId < 0 ? -signedId : signedId;
         if (signedId < 0) {
-            Value value = EvalConcrete(-signedId);
-            if (value.isArray)
+            const Value &value = m_cache.at(-signedId);
+            if (value.array)
                 throw std::runtime_error("array value cannot be inverted");
-            return Value::BV({value.bits.value.Apply(btorsim_bv_not)});
+            return Value::BV(value.bits.Apply(btorsim_bv_not));
         }
         const auto &node = m_ir.Node(signedId);
-        if (m_options && m_time < m_options->overrides.size()) {
-            const auto &overrides = m_options->overrides[m_time];
-            auto replacement = overrides.find(signedId);
-            if (replacement != overrides.end()) return Value::BV({replacement->second});
-        }
         if (node.tag == BTOR2_TAG_state) {
-            if (m_time == 0) return InitialState(node.id);
-            auto found = m_state.find(node.id);
-            if (found != m_state.end()) return found->second;
-            throw EvaluationError(node, "state has no simulated value");
+            assert(!m_time); // All successors are already present after Advance.
+            const auto init = m_init.find(node.id);
+            return init == m_init.end() ? MissingChoice(node.id)
+                                        : InitialValue(node.id, m_cache.at(init->second));
         }
-        if (node.tag == BTOR2_TAG_input) return TraceValue(node.id, false);
-        return EvalOperation(node, [&](size_t index) {
-            return EvalConcrete(node.args[index]);
-        });
+        auto result = EvalOperation(node);
+        if (m_options && m_options->onArrayOp &&
+            (node.tag == BTOR2_TAG_read ||
+             ((node.tag == BTOR2_TAG_eq || node.tag == BTOR2_TAG_neq) &&
+              m_cache.at(node.args[0]).array))) {
+            CurrentFrame frame(*this);
+            auto bits = m_options->onArrayOp(m_time, node, result.bits, frame);
+            m_verificationNode = node.id;
+            if (bits == BitVector{} || bits.Width() != NodeWidth(node.id))
+                Fail(VerificationKind::Invalid, node.id, "array callback result width mismatch");
+            result.bits = std::move(bits);
+        }
+        return result;
     }
 
-    template<class Operand>
-    Value EvalOperation(const Btor2IRNode &node, const Operand &arg) {
+    Value EvalOperation(const Btor2IRNode &node) {
+        const auto arg = [&](size_t index) -> const Value & { return m_cache.at(node.args[index]); };
         switch (node.tag) {
         case BTOR2_TAG_const:
-            return Value::BV({BitVector::FromBinary(
-                NodeWidth(node.id), node.constant)});
+            if (IsArraySort(node.sortId)) {
+                if (node.nargs != 1 || arg(0).array)
+                    throw EvaluationError(node, "malformed uniform array");
+                return Value::Array(NewUniformArray(node.id, arg(0).bits));
+            }
+            return Value::BV(BitVector::FromBinary(
+                NodeWidth(node.id), node.constant));
         case BTOR2_TAG_constd:
-            return Value::BV({BitVector::FromDecimal(
-                NodeWidth(node.id), node.constant)});
+            return Value::BV(BitVector::FromDecimal(
+                NodeWidth(node.id), node.constant));
         case BTOR2_TAG_consth:
-            return Value::BV({BitVector::FromHex(
-                NodeWidth(node.id), node.constant)});
+            return Value::BV(BitVector::FromHex(
+                NodeWidth(node.id), node.constant));
         case BTOR2_TAG_zero:
-            return Value::BV(BitValue::Zero(NodeWidth(node.id)));
+            return Value::BV(BitVector::Zero(NodeWidth(node.id)));
         case BTOR2_TAG_one:
-            return Value::BV(BitValue::FromUInt64(NodeWidth(node.id), 1));
+            return Value::BV(BitVector::One(NodeWidth(node.id)));
         case BTOR2_TAG_ones:
-            return Value::BV({BitVector::Ones(NodeWidth(node.id))});
-        case BTOR2_TAG_read: return EvalConcreteRead(node);
+            return Value::BV(BitVector::Ones(NodeWidth(node.id)));
+        case BTOR2_TAG_read: {
+            const auto &array = arg(0);
+            const auto &index = arg(1);
+            if (!array.array || index.array || index.bits.Width() != array.array->indexWidth)
+                throw EvaluationError(node, "malformed array read");
+            return Value::BV(ReadPoint(array, index.bits.ToBinary()));
+        }
         case BTOR2_TAG_write: {
             Value array = arg(0);
-            Value index = arg(1);
-            Value data = arg(2);
-            if (!array.isArray || index.isArray || data.isArray)
+            const auto &index = arg(1);
+            const auto &data = arg(2);
+            if (!array.array || index.array || data.array ||
+                index.bits.Width() != array.array->indexWidth ||
+                data.bits.Width() != array.array->elementWidth)
                 throw EvaluationError(node, "malformed array write");
-            array.array.entries[index.bits.value.ToBinary()] = data.bits;
+            m_writes.push_back({array.head, index.bits.ToBinary(), data.bits});
+            array.head = m_writes.size();
             return array;
         }
         case BTOR2_TAG_ite: {
-            Value condition = arg(0);
-            if (condition.isArray)
+            const Value &condition = arg(0);
+            if (condition.array)
                 throw EvaluationError(node, "array-valued ite condition");
-            return condition.bits.IsOne() ? arg(1) : arg(2);
+            return condition.IsTrue() ? arg(1) : arg(2);
         }
         case BTOR2_TAG_slice: {
-            Value value = arg(0);
-            if (value.isArray)
+            const Value &value = arg(0);
+            if (value.array)
                 throw EvaluationError(node, "slice of array value");
-            return Value::BV({value.bits.value.Slice(
+            return Value::BV(value.bits.Slice(
                 static_cast<unsigned>(node.args[1]),
-                static_cast<unsigned>(node.args[2]))});
+                static_cast<unsigned>(node.args[2])));
         }
         case BTOR2_TAG_uext: {
-            Value value = arg(0);
-            return Value::BV({value.bits.value.ZeroExtend(
-                NodeWidth(node.id) - value.bits.Width())});
+            const Value &value = arg(0);
+            return Value::BV(value.bits.ZeroExtend(
+                NodeWidth(node.id) - value.bits.Width()));
         }
         case BTOR2_TAG_sext: {
-            Value value = arg(0);
-            return Value::BV({value.bits.value.SignExtend(
-                NodeWidth(node.id) - value.bits.Width())});
+            const Value &value = arg(0);
+            return Value::BV(value.bits.SignExtend(
+                NodeWidth(node.id) - value.bits.Width()));
         }
         default: break;
         }
@@ -560,23 +652,11 @@ class WLSimulator::Impl {
         throw EvaluationError(node, "unsupported simulator operation");
     }
 
-    Value EvalConcreteRead(const Btor2IRNode &read) {
-        Value array = EvalConcrete(read.args[0]);
-        Value index = EvalConcrete(read.args[1]);
-        if (!array.isArray || index.isArray)
-            throw EvaluationError(read, "malformed array read");
-        const std::string key = index.bits.value.ToBinary();
-        auto written = array.array.entries.find(key);
-        if (written != array.array.entries.end())
-            return Value::BV(written->second);
-        return Value::BV(array.array.defaultValue);
-    }
-
     Value EvalUnary(const Btor2IRNode &node, const Value &operand) const {
-        if (operand.isArray)
+        if (operand.array)
             throw EvaluationError(node, "scalar operation consumes array");
         auto apply = [&](BitVector::UnaryOperation operation) {
-            return Value::BV({operand.bits.value.Apply(operation)});
+            return Value::BV(operand.bits.Apply(operation));
         };
         switch (node.tag) {
         case BTOR2_TAG_not: return apply(btorsim_bv_not);
@@ -593,20 +673,20 @@ class WLSimulator::Impl {
     Value EvalBinary(const Btor2IRNode &node,
                      const Value &lhs,
                      const Value &rhs) const {
-        if (lhs.isArray && rhs.isArray &&
+        if (lhs.array && rhs.array &&
             (node.tag == BTOR2_TAG_eq || node.tag == BTOR2_TAG_neq)) {
-            bool equal = ArraysEqual(lhs.array, rhs.array);
-            return Value::BV(BitValue::FromBool(node.tag == BTOR2_TAG_eq ? equal : !equal));
+            bool equal = ArraysEqual(*Materialize(lhs).array, *Materialize(rhs).array);
+            return Value::Boolean(node.tag == BTOR2_TAG_eq ? equal : !equal);
         }
-        if (lhs.isArray || rhs.isArray)
+        if (lhs.array || rhs.array)
             throw EvaluationError(node, "scalar operation consumes array");
-        const BitVector &x = lhs.bits.value;
-        const BitVector &y = rhs.bits.value;
+        const BitVector &x = lhs.bits;
+        const BitVector &y = rhs.bits;
         auto apply = [&](BitVector::BinaryOperation operation) {
-            return Value::BV({x.Apply(operation, y)});
+            return Value::BV(x.Apply(operation, y));
         };
         auto reverse = [&](BitVector::BinaryOperation operation) {
-            return Value::BV({y.Apply(operation, x)});
+            return Value::BV(y.Apply(operation, x));
         };
         switch (node.tag) {
         case BTOR2_TAG_add: return apply(btorsim_bv_add);
@@ -643,12 +723,10 @@ class WLSimulator::Impl {
         case BTOR2_TAG_ror: return apply(btorsim_bv_ror);
         case BTOR2_TAG_uaddo: {
             BitVector sum = x.Apply(btorsim_bv_add, y);
-            return Value::BV(BitValue::FromBool(
-                sum.Apply(btorsim_bv_ult, x).IsOne()));
+            return Value::Boolean(sum.Apply(btorsim_bv_ult, x).IsOne());
         }
         case BTOR2_TAG_usubo:
-            return Value::BV(BitValue::FromBool(
-                x.Apply(btorsim_bv_ult, y).IsOne()));
+            return Value::Boolean(x.Apply(btorsim_bv_ult, y).IsOne());
         case BTOR2_TAG_umulo:
             return UnsignedMulOverflow(x, y);
         case BTOR2_TAG_saddo: return SignedAddOverflow(x, y);
@@ -665,7 +743,7 @@ class WLSimulator::Impl {
         const bool sx = x.GetBit(x.Width() - 1);
         const bool sy = y.GetBit(y.Width() - 1);
         const bool sr = sum.GetBit(sum.Width() - 1);
-        return Value::BV(BitValue::FromBool(sx == sy && sr != sx));
+        return Value::Boolean(sx == sy && sr != sx);
     }
 
     static Value SignedSubOverflow(const BitVector &x,
@@ -674,7 +752,7 @@ class WLSimulator::Impl {
         const bool sx = x.GetBit(x.Width() - 1);
         const bool sy = y.GetBit(y.Width() - 1);
         const bool sr = difference.GetBit(difference.Width() - 1);
-        return Value::BV(BitValue::FromBool(sx != sy && sr != sx));
+        return Value::Boolean(sx != sy && sr != sx);
     }
 
     static Value SignedMulOverflow(const BitVector &x,
@@ -683,8 +761,7 @@ class WLSimulator::Impl {
         BitVector product = x.SignExtend(width).Apply(
             btorsim_bv_mul, y.SignExtend(width));
         BitVector low = product.Slice(width - 1, 0);
-        return Value::BV(BitValue::FromBool(
-            product != low.SignExtend(width)));
+        return Value::Boolean(product != low.SignExtend(width));
     }
 
     static Value UnsignedMulOverflow(const BitVector &x,
@@ -692,16 +769,14 @@ class WLSimulator::Impl {
         const unsigned width = x.Width();
         BitVector product = x.ZeroExtend(width).Apply(
             btorsim_bv_mul, y.ZeroExtend(width));
-        return Value::BV(BitValue::FromBool(
-            !product.Slice(2 * width - 1, width).IsZero()));
+        return Value::Boolean(!product.Slice(2 * width - 1, width).IsZero());
     }
 
     static Value SignedDivOverflow(const BitVector &x,
                                    const BitVector &y) {
         BitVector minimum = BitVector::Zero(x.Width());
         minimum.SetBit(x.Width() - 1, true);
-        return Value::BV(BitValue::FromBool(
-            x == minimum && y.IsOnes()));
+        return Value::Boolean(x == minimum && y.IsOnes());
     }
 
     static std::runtime_error EvaluationError(const Btor2IRNode &node,
@@ -712,21 +787,21 @@ class WLSimulator::Impl {
     }
 
     const Btor2IR &m_ir;
-    const WLTrace *m_candidateTrace{nullptr};
+    std::exception_ptr m_irError;
     const WLSimulator::SimulationOptions *m_options{nullptr};
     WLSimulator::MissingChoices m_missing{WLSimulator::MissingChoices::Reject};
     int64_t m_verificationNode{0};
-    std::unordered_set<int64_t> m_initializing;
+    std::unordered_set<int64_t> m_active;
+    std::vector<Write> m_writes;
     std::vector<int64_t> m_allInputs;
     std::vector<int64_t> m_states;
     std::unordered_map<int64_t, int64_t> m_init;
-    std::unordered_map<int64_t, int64_t> m_next;
+    std::vector<std::pair<int64_t, int64_t>> m_next;
+    std::vector<int64_t> m_freeNext;
     int64_t m_bad{0};
     unsigned m_badCount{0};
     std::vector<int64_t> m_constraints;
     unsigned m_time{0};
-    std::unordered_map<int64_t, Value> m_state;
-    std::unordered_map<int64_t, Value> m_nextState;
     std::unordered_map<int64_t, Value> m_cache;
 };
 
@@ -749,30 +824,32 @@ WLSimulator::Execution WLSimulator::Simulate(const WLTrace &choices,
 // COI drops only irrelevant choices. Restore those explicitly before replaying
 // the full source model; never silently complete a missing retained SAT port.
 void WLSimulator::CompleteCoiChoices(const Btor2IR &source, const Btor2IR &property,
-                        WLTrace &trace) {
+                                     WLTrace &trace) {
+    if (trace.steps.empty()) return;
     std::unordered_set<int64_t> retained, initialized, updated;
     for (const auto &node : property.Nodes()) retained.insert(node.id);
     for (const auto &node : source.Nodes()) {
         if (node.tag == BTOR2_TAG_init) initialized.insert(node.args[0]);
         if (node.tag == BTOR2_TAG_next) updated.insert(node.args[0]);
     }
-    for (size_t time = 0; time < trace.steps.size(); ++time) {
-        auto &step = trace.steps[time];
-        for (const auto &node : source.Nodes()) {
-            if (retained.count(node.id)) continue;
-            const bool state = node.tag == BTOR2_TAG_state;
-            if (!state && node.tag != BTOR2_TAG_input) continue;
-            if (state && (time == 0 ? initialized.count(node.id) : updated.count(node.id)))
-                continue;
-            const auto &sort = source.Sort(node.sortId);
-            if (sort.tag == BTOR2_TAG_SORT_array) {
+    for (const auto &node : source.Nodes()) {
+        const bool state = node.tag == BTOR2_TAG_state;
+        if ((!state && node.tag != BTOR2_TAG_input) || retained.count(node.id)) continue;
+        const size_t begin = state && initialized.count(node.id) ? 1 : 0;
+        const size_t end = state && updated.count(node.id) ? 1 : trace.steps.size();
+        const auto &sort = source.Sort(node.sortId);
+        const bool array = sort.tag == BTOR2_TAG_SORT_array;
+        const auto width = array ? source.Sort(sort.elementSort).width : sort.width;
+        for (size_t t = begin; t < end; ++t) {
+            auto &step = trace.steps[t];
+            if (array) {
                 auto &values = state ? step.arrayStateValues : step.arrayInputValues;
                 ArrayValue value;
-                value.defaultValue = BitVector::Zero(source.Sort(sort.elementSort).width);
+                value.defaultValue = BitVector::Zero(width);
                 values.emplace(node.id, std::move(value));
             } else {
                 auto &values = state ? step.stateValues : step.inputValues;
-                values.emplace(node.id, BitVector::Zero(sort.width));
+                values.emplace(node.id, BitVector::Zero(width));
             }
         }
     }

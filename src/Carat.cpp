@@ -80,7 +80,12 @@ CheckResult Carat::Prove() {
     signal(SIGINT, SignalHandler);
     signal(SIGTERM, SignalHandler);
 
-    CheckResult res = m_checker->Run();
+    CheckResult res = CheckResult::Unknown;
+    try {
+        res = m_checker->Run();
+    } catch (const std::exception &error) {
+        LOG_L(*m_log, 0, "Checker failed: ", error.what());
+    }
 
     if (!m_settings.witnessOutputDir.empty()) {
         WitnessBuilder witness_builder =

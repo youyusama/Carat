@@ -87,7 +87,14 @@ set(SRCS
     src/model/DAGCNFSimplifier.cpp
     src/frontend/btor2/Btor2Frontend.cpp
     src/wordlevel/model/Btor2IR.cpp
-    src/wordlevel/model/ArrayAbstraction.cpp
+    src/wordlevel/array_cegar/ArrayAbstraction.cpp
+    src/wordlevel/array_cegar/Builder.cpp
+    src/wordlevel/array_cegar/Formula.cpp
+    src/wordlevel/array_cegar/Replay.cpp
+    src/wordlevel/array_cegar/FormulaEvaluation.cpp
+    src/wordlevel/array_cegar/Rewrite.cpp
+    src/wordlevel/array_cegar/Equality.cpp
+    src/wordlevel/array_cegar/ReadReplay.cpp
     src/wordlevel/model/ArraySimplifier.cpp
     src/wordlevel/model/ArrayEqualityEncoder.cpp
     src/wordlevel/model/WLBoundedUnroller.cpp

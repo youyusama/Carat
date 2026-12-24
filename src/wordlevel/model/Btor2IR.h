@@ -39,6 +39,11 @@ struct Btor2IRNode {
     std::array<int64_t, 3> args{};
     std::string constant;
     std::string symbol;
+
+    // Slice bounds and extension widths are immediates, not node references.
+    uint32_t OperandCount() const {
+        return tag == BTOR2_TAG_slice || tag == BTOR2_TAG_uext || tag == BTOR2_TAG_sext ? 1 : nargs;
+    }
 };
 
 class Btor2IR {

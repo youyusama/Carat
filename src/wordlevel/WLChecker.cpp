@@ -10,6 +10,7 @@
 #include "model/PackageResize.h"
 
 #include <chrono>
+#include <climits>
 #include <stdexcept>
 
 namespace car {
@@ -54,8 +55,9 @@ void WLChecker::BuildScalarModel() {
 CheckResult WLChecker::Run() {
     m_trace = {};
     if (m_memoryBmc) {
+        const int bound = m_settings.bmcK < 0 ? INT_MAX : m_settings.bmcK;
         const auto result = m_memoryBmc->CheckThrough(
-            static_cast<unsigned>(m_settings.bmcK),
+            static_cast<unsigned>(bound),
             static_cast<unsigned>(m_settings.bmcStep));
         if (result.status == MemoryBMC::Status::Counterexample)
             return CheckResult::Unsafe;

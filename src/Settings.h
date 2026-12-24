@@ -1,6 +1,5 @@
 #pragma once
 
-#include "CLI11.hpp"
 #include <string>
 
 namespace car {
@@ -38,6 +37,8 @@ enum class MCSATSolver { minisat,
                          minicore,
                          kissat };
 
+enum class CoverageMode { DC, GC, UC, OC };
+enum class EqualitySelection { Earliest, Greedy };
 
 struct Settings {
     int verbosity = 0;
@@ -46,6 +47,10 @@ struct Settings {
     bool wlDisableCoi = false;
     bool wlDisablePackageResize = false;
     bool wlValidateAigTrace = false;
+    CoverageMode wlCoverage = CoverageMode::GC;
+    EqualitySelection wlEqualitySelection = EqualitySelection::Greedy;
+    bool wlNoArrayLemmas = false;
+    bool wlNoEarlyExpand = false;
     std::string wlBitblastOutputPath = "";
 
     MCSATSolver solver = MCSATSolver::minicore;

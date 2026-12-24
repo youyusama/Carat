@@ -1,5 +1,6 @@
 #include "BMC.h"
 
+#include <climits>
 #include <cstdlib>
 #include <filesystem>
 
@@ -15,7 +16,7 @@ BMC::BMC(Settings settings,
     State::num_inputs = model.GetNumInputs();
     State::num_latches = model.GetNumLatches();
     m_k = 0;
-    m_maxK = m_settings.bmcK < 0 ? 2'147'483'647 : m_settings.bmcK;
+    m_maxK = m_settings.bmcK < 0 ? INT_MAX : m_settings.bmcK;
     m_checkResult = CheckResult::Unknown;
     m_step = m_settings.bmcStep;
     m_clauses.clear();

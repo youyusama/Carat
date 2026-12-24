@@ -1,6 +1,10 @@
 #include "Settings.h"
+#include "CLI11.hpp"
 
+#include <cstdint>
 #include <filesystem>
+#include <map>
+#include <string>
 
 namespace car {
 
@@ -28,6 +32,20 @@ bool ParseSettings(int argc, char **argv, Settings &settings) {
     app.add_flag("--wl-validate-aig-trace", settings.wlValidateAigTrace,
                  "Replay the abstract AIG to validate array CEGAR traces (diagnostic)")
         ->default_val(false);
+
+    const std::map<std::string, CoverageMode> coverageModes{
+        {"dc", CoverageMode::DC}, {"gc", CoverageMode::GC},
+        {"uc", CoverageMode::UC}, {"oc", CoverageMode::OC}};
+    std::string coverage = "gc", selection = "greedy";
+    app.add_option("--wl-coverage", coverage,
+                   "Array coverage (delay, greedy, unordered or ordered)")
+        ->check(CLI::IsMember({"dc","gc","uc","oc"}))->capture_default_str();
+    app.add_option("--wl-equality-selection", selection, "Array comparison conflict selection")
+        ->check(CLI::IsMember({"earliest","greedy"}))->capture_default_str();
+    app.add_flag("--wl-no-array-lemmas", settings.wlNoArrayLemmas,
+                 "Refine array comparisons using slots alone");
+    app.add_flag("--wl-no-early-expand", settings.wlNoEarlyExpand,
+                 "Disable early array expansion at 75 percent capacity");
 
     app.add_option("--wl-bitblast-only", settings.wlBitblastOutputPath,
                    "Preprocess an array-free BTOR2 model and write the resulting .aig")
@@ -188,6 +206,9 @@ bool ParseSettings(int argc, char **argv, Settings &settings) {
 
     try {
         app.parse(argc, argv);
+        settings.wlCoverage = coverageModes.at(coverage);
+        settings.wlEqualitySelection = selection == "earliest"
+            ? EqualitySelection::Earliest : EqualitySelection::Greedy;
         settings.usePhaseHints = !disablePhaseHints;
         settings.satSolveInDomain = !disableSatSolveInDomain;
 
@@ -210,9 +231,9 @@ bool ParseSettings(int argc, char **argv, Settings &settings) {
                 throw CLI::ValidationError(
                     "-a", "wlbmc requires a .btor2 input file");
             }
-            if (settings.bmcK < 0) {
+            if (settings.bmcK < -1) {
                 throw CLI::ValidationError(
-                    "-k", "wlbmc requires a non-negative bound");
+                    "-k", "expected -1 or a non-negative bound");
             }
         }
 

@@ -5,6 +5,7 @@
 #include <boolector/boolector.h>
 
 #include <algorithm>
+#include <limits>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -229,6 +230,9 @@ std::vector<uint64_t> Bitblastor::Bitblast(BoolectorNode *node) {
     for (size_t bit = 0; bit < width; ++bit)
         result[bit] = raw[width - bit - 1];
     boolector_aig_free_bits(m_impl->aigManager, raw, width);
+    for (auto lit : result)
+        if (lit > std::numeric_limits<unsigned>::max())
+            throw std::overflow_error("bitblasted literal exceeds AIGER capacity");
     return result;
 }
 
@@ -411,7 +415,7 @@ FinalizeTraceSpans(const aiger_symbol *symbols,
     result.reserve(pending.size());
     for (const PendingTraceSpan &span : pending) {
         if (!span.width ||
-            span.firstInterfaceIndex + span.width > symbolCount) {
+            uint64_t(span.firstInterfaceIndex) + span.width > symbolCount) {
             throw std::runtime_error("invalid AIGER trace span");
         }
         const uint32_t firstVar =
@@ -429,8 +433,14 @@ FinalizeTraceSpans(const aiger_symbol *symbols,
     return result;
 }
 
+unsigned FreshLiteral(const aiger *aig) {
+    if (aig->maxvar >= std::numeric_limits<unsigned>::max() / 2)
+        throw std::overflow_error("AIGER variable space exhausted");
+    return (aig->maxvar + 1) * 2;
+}
+
 unsigned MakeAnd(aiger *aig, unsigned lhs, unsigned rhs) {
-    unsigned result = (aig->maxvar + 1) * 2;
+    unsigned result = FreshLiteral(aig);
     aiger_add_and(aig, result, lhs, rhs);
     return result;
 }
@@ -443,7 +453,7 @@ unsigned MakeEq(aiger *aig, unsigned lhs, unsigned rhs) {
 }
 
 std::shared_ptr<aiger> Bitblast(BoolectorModel &model,
-                               WordLayout &traceMap) {
+                               WordLayout &traceMap, int64_t firstState) {
     // Bitblast the complete Boolector transition system into one in-memory AIGER.
     std::shared_ptr<aiger> result(aiger_init(), AigerDeleter);
     aiger *aig = result.get();
@@ -452,6 +462,7 @@ std::shared_ptr<aiger> Bitblast(BoolectorModel &model,
     std::vector<std::pair<uint64_t, uint64_t>> symbolicInits;
     std::vector<PendingTraceSpan> inputSpans;
     std::vector<PendingTraceSpan> latchSpans;
+    unsigned initialStep = 0;
 
     // Emit primary input bits before latches to establish stable CNF variable order.
     for (BoolectorNode *input : model.inputs) {
@@ -488,6 +499,11 @@ std::shared_ptr<aiger> Bitblast(BoolectorModel &model,
             init ? bitblastor.Bitblast(init) : std::vector<uint64_t>{};
         const uint32_t firstInput = aig->num_inputs;
         const uint32_t firstLatch = aig->num_latches;
+        if (id == firstState) {
+            if (width != 1 || !init || !next || initBits.front() != 1 || nextBits.front() != 0)
+                throw std::runtime_error("invalid shared initial-step state");
+            initialStep = stateBits.front();
+        }
         for (size_t bit = 0; bit < width; ++bit) {
             const char *name = bitblastor.Symbol(stateBits[bit]);
             if (nextBits.empty()) {
@@ -529,14 +545,20 @@ std::shared_ptr<aiger> Bitblast(BoolectorModel &model,
     aiger_add_bad(aig, badBits.front(), "");
 
     // Materialize Boolector's shared AIG before allocating local reset gates.
-    for (const Bitblastor::AigGate &gate : bitblastor.Gates())
+    for (const Bitblastor::AigGate &gate : bitblastor.Gates()) {
+        if (std::max({gate.node, gate.child0, gate.child1}) > std::numeric_limits<unsigned>::max())
+            throw std::overflow_error("bitblasted gate exceeds AIGER capacity");
         aiger_add_and(aig, gate.node, gate.child0, gate.child1);
+    }
 
     // Encode symbolic resets as constraints active only in the initial step.
+    if (firstState && !initialStep) throw std::runtime_error("missing shared initial-step state");
     if (!symbolicInits.empty()) {
-        unsigned initialStep = (aig->maxvar + 1) * 2;
-        aiger_add_latch(aig, initialStep, 0, "btor2.initial_step");
-        aiger_add_reset(aig, initialStep, 1);
+        if (!initialStep) {
+            initialStep = FreshLiteral(aig);
+            aiger_add_latch(aig, initialStep, 0, "btor2.initial_step");
+            aiger_add_reset(aig, initialStep, 1);
+        }
         for (const auto &[stateBit, initBit] : symbolicInits) {
             unsigned equal = MakeEq(aig, stateBit, initBit);
             unsigned constraint =
@@ -562,9 +584,9 @@ std::shared_ptr<aiger> Bitblast(BoolectorModel &model,
 } // namespace
 
 std::shared_ptr<aiger> GenerateWLAig(const Btor2IR &ir,
-                                   WordLayout &traceMap) {
+                                   WordLayout &traceMap, int64_t firstState) {
     Lowering lowering(ir);
-    return Bitblast(lowering.Model(), traceMap);
+    return Bitblast(lowering.Model(), traceMap, firstState);
 }
 
 namespace {

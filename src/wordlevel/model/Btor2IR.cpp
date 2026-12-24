@@ -130,6 +130,11 @@ void Btor2IR::ValidateSupportedArrays() const {
     for (const auto &node : Nodes()) {
         if (IsArray(*this, node.sortId)) {
             switch (node.tag) {
+            // Internal uniform array. BTOR2 files still use a scalar init.
+            case BTOR2_TAG_const:
+                if (node.nargs != 1 || Node(node.args[0]).sortId != Sort(node.sortId).elementSort)
+                    throw UnsupportedArrayUsage(node, "uniform default sort mismatch");
+                break;
             case BTOR2_TAG_state:
             case BTOR2_TAG_input:
             case BTOR2_TAG_write:

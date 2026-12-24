@@ -16,6 +16,7 @@ class PackageResize {
     // a supplied split port must include all its segments. Derived states and
     // intermediate expressions are left to simulation in the input IR.
     WLTrace RestoreTrace(const WLTrace &trace) const;
+    int64_t BooleanState(int64_t sourceId) const;
 
   private:
     class Rewriter;
