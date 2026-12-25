@@ -69,6 +69,6 @@ bld/
 
 build/
 build-asan/
+build-test/
 refs/
-tests/
 experiments/

@@ -1,0 +1,7 @@
+1 sort bitvec 1
+2 sort bitvec 2
+3 sort array 2 1
+4 input 3 U
+5 input 3 V
+6 neq 1 4 5
+7 bad 6

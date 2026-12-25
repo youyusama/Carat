@@ -1,0 +1,17 @@
+1 sort bitvec 1
+2 sort bitvec 32
+3 zero 1
+4 zero 2
+5 ones 2
+6 state 2 p
+7 state 2 q
+8 init 2 7 4
+9 next 2 7 6
+10 next 2 6 7
+11 state 1 seen
+12 init 1 11 3
+13 neq 1 6 4
+14 next 1 11 13
+15 neq 1 7 5
+16 and 1 11 15
+17 bad 16

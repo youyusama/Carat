@@ -1,0 +1,58 @@
+; Expected: SAFE. Create one difference, then repair the same address.
+; A and B each contain 2^32 elements of 32 bits, initially all zero.
+; phase 0: B[p] := 1, r := p.
+; phase 1: B[r] := 0.
+; phase 2: hold all state; require A == B.
+; p is a fresh input each cycle; only its phase-0 value is used.
+; This is the concrete specification: X/selectors belong to the abstraction,
+; not to this BTOR2 model. Native array equality support is required.
+
+1 sort bitvec 1
+2 sort bitvec 32
+3 sort bitvec 2
+4 sort array 2 2
+
+5 zero 2
+6 one 2
+7 zero 3
+8 one 3
+9 constd 3 2
+
+10 input 2 p
+11 state 4 A
+12 state 4 B
+13 state 2 r
+14 state 3 phase
+
+; A scalar array initializer sets every element to that scalar value.
+15 init 4 11 5
+16 init 4 12 5
+17 init 2 13 5
+18 init 3 14 7
+
+19 eq 1 14 7
+20 eq 1 14 8
+21 eq 1 14 9
+
+; Both write expressions read the current B; phase selects the update.
+22 write 4 12 10 6
+23 write 4 12 13 5
+24 ite 4 20 23 12
+25 ite 4 19 22 24
+26 next 4 12 25
+27 next 4 11 11
+
+; Remember the creation address so the repair cannot use a fresh input.
+28 ite 2 19 10 13
+29 next 2 13 28
+
+; phase: 0 -> 1 -> 2 -> 2 -> ...
+30 ite 3 20 9 14
+31 ite 3 19 8 30
+32 next 3 14 31
+
+; The temporary difference in phase 1 is intentional, not a violation.
+33 eq 1 11 12 arrays_equal
+34 not 1 33
+35 and 1 21 34
+36 bad 35 arrays_not_equal_after_repair

@@ -1,0 +1,4 @@
+# Existing zero-length memcpy/memset on empty buffers in bundled aiger.c.
+nonnull-attribute:aiger.c
+# Bundled aiger_write_to_file casts the FILE* output callback to a void* callback.
+function:aiger.c

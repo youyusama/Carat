@@ -1,0 +1,15 @@
+1 sort bitvec 1
+2 sort bitvec 2
+3 sort array 2 2
+4 zero 2
+5 state 3 A
+6 init 3 5 4
+7 input 2 i
+8 input 2 x
+9 read 2 5 7
+10 neq 1 9 4
+11 neq 1 8 4
+12 neq 1 8 9
+13 and 1 10 11
+14 and 1 13 12
+15 bad 14

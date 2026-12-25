@@ -12,6 +12,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 option(ENABLE_SANITIZERS "Enable Address/UB Sanitizers and extra debug flags" OFF)
+option(BUILD_TESTING "Build Carat module tests" OFF)
 
 # Debug
 set(CMAKE_C_FLAGS_DEBUG "-g -O0 -gdwarf-4 -ggdb")
@@ -172,8 +173,6 @@ endif()
 set(SRCS ${SRCS} src/sat/KissatSolver.cpp)
 set(LIBS ${LIBS} ${KISSAT_LIB})
 
-add_executable(carat ${SRCS})
-target_include_directories(carat PUBLIC ${DIRS})
 add_library(minicore_lib STATIC ${MINICORE_LIB_SRCS})
 target_include_directories(minicore_lib PUBLIC ${DIRS})
 
@@ -181,7 +180,22 @@ add_executable(minicore ${MINICORE_CLI_SRCS})
 target_include_directories(minicore PUBLIC ${DIRS})
 target_link_libraries(minicore PUBLIC minicore_lib)
 
-target_link_libraries(carat PUBLIC ${LIBS} minicore_lib)
+if(BUILD_TESTING)
+    # Integration fixtures supply their own main and use the same objects as carat.
+    list(REMOVE_ITEM SRCS src/main.cpp)
+    add_library(carat_core OBJECT ${SRCS})
+    target_include_directories(carat_core PUBLIC ${DIRS})
+    target_link_libraries(carat_core PUBLIC ${LIBS} minicore_lib)
+    add_executable(carat src/main.cpp)
+    target_link_libraries(carat PRIVATE carat_core)
+
+    enable_testing()
+    add_subdirectory(tests)
+else()
+    add_executable(carat ${SRCS})
+    target_include_directories(carat PUBLIC ${DIRS})
+    target_link_libraries(carat PUBLIC ${LIBS} minicore_lib)
+endif()
 
 if(APPLE)
     # On macOS, avoid -static (causes missing crt0.o); keep strip and LTO.

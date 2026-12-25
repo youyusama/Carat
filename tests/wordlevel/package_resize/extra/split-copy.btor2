@@ -1,0 +1,24 @@
+1 sort bitvec 1
+2 sort bitvec 8
+3 zero 1
+4 zero 2
+5 ones 2
+6 sort bitvec 4
+7 state 2 p
+8 slice 6 7 7 4
+9 slice 6 7 3 0
+10 concat 2 9 8
+11 state 2 q
+12 init 2 11 10
+13 next 2 7 7
+14 next 2 11 11
+15 slice 6 11 3 0
+16 slice 6 11 7 4
+17 zero 6
+18 ones 6
+19 neq 1 8 17
+20 neq 1 15 18
+21 neq 1 16 17
+22 and 1 19 20
+23 and 1 22 21
+24 bad 23

@@ -1,0 +1,17 @@
+1 sort bitvec 1
+2 sort bitvec 2
+3 sort array 2 2
+4 zero 2
+5 ones 2
+6 state 3 A
+7 state 3 B
+8 init 3 7 6
+9 next 3 6 6
+10 next 3 7 7
+11 input 2 i
+12 read 2 6 11
+13 read 2 7 11
+14 neq 1 12 4
+15 neq 1 13 5
+16 and 1 14 15
+17 bad 16

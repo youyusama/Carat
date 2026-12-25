@@ -1,0 +1,13 @@
+1 sort bitvec 1
+2 sort bitvec 2
+3 zero 2
+4 state 2 q
+5 init 2 4 3
+6 input 2 x
+7 neq 1 4 3
+8 neq 1 6 3
+9 neq 1 6 4
+10 and 1 7 8
+11 and 1 10 9
+12 bad 11
+13 next 2 4 4

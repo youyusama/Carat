@@ -1,0 +1,72 @@
+1 sort bitvec 1
+2 sort bitvec 8
+3 zero 1
+4 zero 2
+5 ones 2
+6 state 2 p6
+7 state 2 p7
+8 state 2 p8
+9 state 2 p9
+10 state 2 p10
+11 input 2 x
+12 next 2 6 6
+13 next 2 7 7
+14 next 2 8 8
+15 next 2 9 9
+16 next 2 10 10
+17 neq 1 4 5
+18 neq 1 4 6
+19 and 1 17 18
+20 neq 1 4 7
+21 and 1 19 20
+22 neq 1 4 8
+23 and 1 21 22
+24 neq 1 4 9
+25 and 1 23 24
+26 neq 1 4 10
+27 and 1 25 26
+28 neq 1 4 11
+29 and 1 27 28
+30 neq 1 5 6
+31 and 1 29 30
+32 neq 1 5 7
+33 and 1 31 32
+34 neq 1 5 8
+35 and 1 33 34
+36 neq 1 5 9
+37 and 1 35 36
+38 neq 1 5 10
+39 and 1 37 38
+40 neq 1 5 11
+41 and 1 39 40
+42 neq 1 6 7
+43 and 1 41 42
+44 neq 1 6 8
+45 and 1 43 44
+46 neq 1 6 9
+47 and 1 45 46
+48 neq 1 6 10
+49 and 1 47 48
+50 neq 1 6 11
+51 and 1 49 50
+52 neq 1 7 8
+53 and 1 51 52
+54 neq 1 7 9
+55 and 1 53 54
+56 neq 1 7 10
+57 and 1 55 56
+58 neq 1 7 11
+59 and 1 57 58
+60 neq 1 8 9
+61 and 1 59 60
+62 neq 1 8 10
+63 and 1 61 62
+64 neq 1 8 11
+65 and 1 63 64
+66 neq 1 9 10
+67 and 1 65 66
+68 neq 1 9 11
+69 and 1 67 68
+70 neq 1 10 11
+71 and 1 69 70
+72 bad 71

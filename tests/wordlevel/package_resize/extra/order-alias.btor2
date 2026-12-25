@@ -1,0 +1,14 @@
+1 sort bitvec 1
+2 sort bitvec 32
+3 zero 1
+4 zero 2
+5 ones 2
+6 state 2 p
+7 state 2 q
+8 init 2 7 6
+9 next 2 6 6
+10 next 2 7 7
+11 ult 1 4 6
+12 ult 1 7 5
+13 and 1 11 12
+14 bad 13

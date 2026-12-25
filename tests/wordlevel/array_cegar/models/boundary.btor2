@@ -1,0 +1,20 @@
+1 sort bitvec 1
+2 sort bitvec 2
+3 sort array 2 1
+4 zero 1
+5 one 1
+6 state 1 first_seen
+7 init 1 6 4
+8 next 1 6 5
+9 state 1 second_seen
+10 init 1 9 4
+11 next 1 9 6
+12 state 1 expired
+13 init 1 12 4
+14 next 1 12 9
+15 constraint -12
+16 input 3 A
+17 input 2 x
+18 read 1 16 17
+19 and 1 9 18
+20 bad 19

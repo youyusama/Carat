@@ -1,0 +1,20 @@
+1 sort bitvec 1
+2 sort bitvec 2
+3 zero 1
+4 zero 2
+5 ones 2
+6 state 2 p
+7 state 2 q
+8 input 2 x
+9 state 1 seen
+10 init 2 6 4
+12 init 1 9 3
+13 eq 1 8 6
+14 eq 1 8 7
+15 and 1 13 -14
+16 and 1 -13 -14
+17 next 2 6 6
+18 next 2 7 7
+19 next 1 9 15
+20 and 1 9 16
+21 bad 20

@@ -1,0 +1,11 @@
+# Local corpus runners and experiments depend on external tools and data.
+/offline-scripts/
+
+# Keep new source files and fixtures visible to Git.
+__pycache__/
+*.pyc
+/portfolio-*/
+*.cex
+*.cexb
+*_support_report.txt
+*_support_report.json
