@@ -361,13 +361,6 @@ void IC3::Extend() {
     while (m_transSolvers.size() <= m_k + 1) AddNewFrame();
 
     InitializeStartSolver();
-    for (const Cube &cb : m_lfm.BorderCubes(m_k)) {
-        m_startSolver->AddUC(cb);
-    }
-    // Restore pushed lemmas for liveness reuse.
-    for (const Cube &cb : m_lfm.BorderCubes(m_k + 1)) {
-        m_startSolver->AddUC(cb);
-    }
 }
 
 bool IC3::Check() {
@@ -464,6 +457,7 @@ void IC3::Init() {
 
 void IC3::InitializeStartSolver() {
     [[maybe_unused]] auto scoped = m_log.Section("IC3_InitStart");
+    m_startAssumptions.clear();
     if (m_settings.searchFromBadPred) {
         // s & T & c & P & T' & c' & bad'
         m_startSolver = std::make_shared<SATSolver>(m_model, MCSATSolver::cadical);
@@ -473,8 +467,15 @@ void IC3::InitializeStartSolver() {
         m_startSolver->AddBadk(1);
         m_startSolver->AddProperty();
         m_startSolver->AddConstraintsK(1);
+    } else if (m_model.GetPropKind() == Model::PropKind::Safety &&
+               m_settings.solver == MCSATSolver::minicore && !m_settings.internalSignals) {
+        // F_k already contains its lemmas. Only the start query assumes bad.
+        assert(!m_loopRefuting && m_shoals.empty() && m_walls.empty() && m_dead.empty());
+        m_startSolver = m_transSolvers[m_k];
+        m_startAssumptions.push_back(m_model.GetBad());
+        return;
     } else {
-        // s & c & bad
+        // Dedicated solver for liveness and unsupported frame queries.
         m_startSolver = std::make_shared<SATSolver>(m_model, m_settings.solver);
         if (m_settings.satSolveInDomain &&
             m_shoals.empty() && m_dead.empty() && m_walls.empty()) {
@@ -493,6 +494,11 @@ void IC3::InitializeStartSolver() {
         //           T = T & ( W <-> W' )
         m_startSolver->AddShoalConstraints(m_shoals, m_dead);
         m_startSolver->AddWallConstraints(m_walls);
+    }
+
+    // Only a fresh solver needs the frontier and any lemmas pushed before Reset().
+    for (int i = m_k; i <= m_k + 1; ++i) {
+        for (const Cube &cb : m_lfm.BorderCubes(i)) m_startSolver->AddUC(cb);
     }
 }
 
@@ -575,8 +581,8 @@ void IC3::AddLemmaToSolvers(const Cube &blockingCube, int beginLevel, int endLev
         m_transSolvers[i]->AddUC(blockingCube);
     }
 
-    // add lemma to start solver
-    if (endLevel >= m_k) {
+    // A shared start solver was updated by the frame loop.
+    if (endLevel >= m_k && m_startSolver != m_transSolvers[m_k]) {
         m_startSolver->AddUC(blockingCube);
     }
 }
@@ -753,7 +759,8 @@ std::shared_ptr<State> IC3::EnumerateStartState() {
     bool sat = false;
     {
         [[maybe_unused]] auto sat_scope = m_log.Section("SAT_Start");
-        sat = m_startSolver->Solve();
+        m_startSolver->SetTempDomainCOI(m_startAssumptions);
+        sat = m_startSolver->Solve(m_startAssumptions);
     }
     if (sat) {
         if (m_loopRefuting) {

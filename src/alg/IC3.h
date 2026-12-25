@@ -155,6 +155,7 @@ class IC3 : public IncrAlg {
     std::shared_ptr<SATSolver> m_liftSolver;
     std::shared_ptr<SATSolver> m_initSolver;
     std::shared_ptr<SATSolver> m_startSolver;
+    Cube m_startAssumptions;
     std::shared_ptr<SATSolver> m_badLiftSolver;
     std::unordered_set<Lit, LitHash> m_initialStateSet;
     LemmaForestManager m_lfm;
