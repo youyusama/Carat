@@ -664,6 +664,7 @@ void Solver::reduceDB() {
             learnts[j++] = learnts[i];
     }
     learnts.resize(j);
+    reduce_floor = j + std::max<size_t>(64, j / 8);
     checkGarbage();
 }
 
@@ -924,7 +925,7 @@ lbool Solver::search(int nof_conflicts) {
                 return l_Undef;
             }
 
-            if (learnts.size() > max_learnts) {
+            if (learnts.size() > max_learnts && learnts.size() > reduce_floor) {
                 // Reduce the set of learnt clauses:
                 reduceDB();
             }

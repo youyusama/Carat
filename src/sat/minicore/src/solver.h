@@ -243,6 +243,7 @@ class Solver {
     size_t mlqp_bypass_reduced_literals{0};
 
     double max_learnts;
+    size_t reduce_floor{0};
     double learntsize_adjust_confl;
     int learntsize_adjust_cnt;
 
