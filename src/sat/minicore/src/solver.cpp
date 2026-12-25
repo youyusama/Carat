@@ -292,6 +292,20 @@ void Solver::clearPhaseHints() {
 
 
 Lit Solver::pickBranchLit() {
+    // Assumptions may resolve a query without any branch. Backtracking
+    // reinserts variables that become unassigned in cancelUntil().
+    if (order_pending) {
+        if (solve_in_domain) {
+            for (Var v : domain_list) {
+                if (assigns[v] == assign_Undef) insertVarOrder(v);
+            }
+        } else {
+            for (Var v = 0; v < nVars(); ++v) {
+                if (assigns[v] == assign_Undef) insertVarOrder(v);
+            }
+        }
+        order_pending = false;
+    }
     Var next = var_Undef;
 
     // Activity based decision:
@@ -1016,19 +1030,8 @@ lbool Solver::solve_() {
     // Simplify the set of problem clauses before enabling domain-restricted solving.
     simplify();
 
-    // set runtime flag
-    if (solve_in_domain)
-        solve_in_domain_runtime_flag = true;
-
-    if (solve_in_domain) {
-        for (Var v : domain_list) {
-            insertVarOrder(v);
-        }
-    } else {
-        for (int i = 0; i < nVars(); i++) {
-            insertVarOrder(i);
-        }
-    }
+    solve_in_domain_runtime_flag = solve_in_domain;
+    order_pending = true;
     if (temp_cls_activated || solve_in_domain) {
         traillim_snapshot = trail.size();
     }

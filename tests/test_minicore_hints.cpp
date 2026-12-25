@@ -11,6 +11,12 @@ static void check(bool ok, const char *message) {
 struct Probe : Solver {
     Probe() { newVarUntil(96); }
 
+    bool hasQueuedVariable() const {
+        for (Var v = 0; v < nVars(); ++v)
+            if (order_list.inBucket(v)) return true;
+        return false;
+    }
+
     // With no clauses every free variable is a decision. Skip the reserved activator.
     std::vector<Lit> decisionsInOrder() {
         check(solve() == l_True, "empty formula must be SAT");
@@ -46,6 +52,22 @@ int main() {
           "phase hint lost across a restart");
 
     Lit a = mkLit(1), b = mkLit(2);
+    // A conflict during assumption propagation needs no decision queue in either mode.
+    for (bool restricted : {false, true}) {
+        Probe lazy;
+        lazy.setSolveInDomain(restricted);
+        for (Var v : {1, 2, 3}) {
+            lazy.domainSet()[v] = 1;
+            lazy.domainList().push_back(v);
+        }
+        check(lazy.addClause({~a, b}), "failed to add implication");
+        check(lazy.solve({a, ~b}) == l_False && !lazy.hasQueuedVariable(),
+              "assumption conflict prepared the decision queue");
+        check(lazy.solve({a}) == l_True && lazy.value(b) == l_True && lazy.value(mkLit(3)) != l_Undef,
+              "next query did not prepare the decision queue");
+        check((lazy.value(mkLit(96)) == l_Undef) == restricted, "wrong decision domain");
+    }
+
     Probe growing;
     growing.preferFalse({~a});
     growing.newVarUntil(256);

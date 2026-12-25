@@ -152,6 +152,7 @@ class Solver {
 
     int restart_limit; // The restart limit.
 
+    bool order_pending{false};
     DecisionBuckets order_list; // A priority queue of variables ordered with respect to the variable activity.
 
     std::vector<Lit> phase_lits;       // Literals to prefer false.
