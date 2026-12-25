@@ -779,6 +779,9 @@ void Model::CollectInnards() {
 
 
 void Model::SimplifyClauses() {
+    if (!m_settings.cadicalSimp) return;
+
+    LOG_L(m_log, 1, "Running additional CaDiCaL clause simplification.");
     std::shared_ptr<CaDiCaL::Solver> solver = std::make_shared<CaDiCaL::Solver>();
     for (auto &c : m_cnfClauses) {
         solver->clause(ToSignedVec(c));
@@ -1453,7 +1456,8 @@ int Model::KLivenessIncrement() {
     SetPrimeMap0(latch, ToCNFLit(next));
     m_rawClauses.insert(m_rawClauses.end(), k_clauses.begin(), k_clauses.end());
     m_cnfClauses.insert(m_cnfClauses.end(), k_cnf_clauses.begin(), k_cnf_clauses.end());
-    m_simpClauses.insert(m_simpClauses.end(), k_cnf_clauses.begin(), k_cnf_clauses.end());
+    if (m_settings.cadicalSimp)
+        m_simpClauses.insert(m_simpClauses.end(), k_cnf_clauses.begin(), k_cnf_clauses.end());
     return m_kliveStep;
 }
 

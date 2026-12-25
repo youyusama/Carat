@@ -177,17 +177,8 @@ void SATSolver::SetTempDomainCOI(const Cube &c) {
 // @output:
 // ================================================================================
 void SATSolver::AddTrans() {
-    if (m_solveInDomain) {
-        std::vector<Clause> &clauses = m_model.GetClauses();
-        for (int i = 0; i < clauses.size(); ++i) {
-            AddClause(clauses[i]);
-        }
-    } else {
-        std::vector<Clause> &clauses = m_model.GetSimpClauses();
-        for (int i = 0; i < clauses.size(); ++i) {
-            AddClause(clauses[i]);
-        }
-    }
+    const auto &clauses = m_solveInDomain ? m_model.GetClauses() : m_model.GetSimpClauses();
+    for (const Clause &cls : clauses) AddClause(cls);
 }
 
 
@@ -210,9 +201,7 @@ void SATSolver::AddConstraints() {
 // @output:
 // ================================================================================
 void SATSolver::AddTransK(int k) {
-    std::vector<Clause> &clauses = m_model.GetSimpClauses();
-    for (int i = 0; i < clauses.size(); ++i) {
-        Clause &ori = clauses[i];
+    for (const Clause &ori : m_model.GetSimpClauses()) {
         Clause cls_k;
         for (Lit v : ori) {
             cls_k.push_back(m_model.EnsurePrimeK(v, k));

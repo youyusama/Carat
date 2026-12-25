@@ -290,9 +290,7 @@ void BMC::Init() {
 
 
 void BMC::GetClausesK(int k, std::vector<Clause> &clauses) {
-    auto &original_clauses = m_model.GetSimpClauses();
-    for (int i = 0; i < original_clauses.size(); ++i) {
-        Clause &ori = original_clauses[i];
+    for (const Clause &ori : m_model.GetSimpClauses()) {
         Clause cls_k;
         for (Lit v : ori) {
             cls_k.push_back(Unroll(v, k));

@@ -187,6 +187,9 @@ bool ParseSettings(int argc, char **argv, Settings &settings) {
         ->default_val(0)
         ->check(CLI::Range(0, 2));
 
+    app.add_flag("--cadical-simp", settings.cadicalSimp,
+                 "run additional CaDiCaL clause simplification after DAG simplification (off by default)");
+
     app.add_option("--eq", settings.eq,
                    "equivalent variable checking ( 0: none,\n\
                     1 : combination of 2 and 4,\n\

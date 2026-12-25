@@ -82,6 +82,7 @@ struct Settings {
     int allThreshold = 8;
     int allMaxStates = 32;
     bool satSolveInDomain = true;
+    bool cadicalSimp = false;
     int mlqp = 0;
     double maxObligationAct = 10.0;
     int bmcStep = 1;

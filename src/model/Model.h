@@ -158,9 +158,11 @@ class Model {
 
     Lit EnsurePrimeK(Lit id, int k);
 
-    std::vector<Clause> &GetClauses() { return m_cnfClauses; }
+    const std::vector<Clause> &GetClauses() const { return m_cnfClauses; }
 
-    std::vector<Clause> &GetSimpClauses() { return m_simpClauses; }
+    const std::vector<Clause> &GetSimpClauses() const {
+        return m_settings.cadicalSimp ? m_simpClauses : m_cnfClauses;
+    }
 
     const Cube &GetConstraints() { return m_constraints; };
 

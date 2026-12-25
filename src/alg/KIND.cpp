@@ -422,8 +422,7 @@ const Cube &KIND::GetConstraintsKCached(int k) {
 }
 
 void KIND::GetClausesK(int k, std::vector<Clause> &clauses) {
-    auto &original_clauses = m_model.GetSimpClauses();
-    for (Clause &ori : original_clauses) {
+    for (const Clause &ori : m_model.GetSimpClauses()) {
         Clause cls_k;
         for (Lit v : ori) {
             cls_k.push_back(Unroll(v, k));

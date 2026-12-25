@@ -175,6 +175,12 @@ Frame IC3::ShrinkInv(Frame inv) const {
             work.push_back(i);
         }
     }
+    // With --bp, P may already be inductive. The core can still contain
+    // redundant labels, so check the target once without assuming them.
+    if (m_settings.searchFromBadPred && !work.empty() && !safety->Solve()) {
+        LOG_L(m_log, 1, "Invariant shrinking: ", original_size, " -> 0 (property is inductive).");
+        return {};
+    }
     const size_t seed_size = work.size();
     safety.reset();
 
