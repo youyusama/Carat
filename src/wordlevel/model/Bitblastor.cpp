@@ -636,7 +636,7 @@ void DecodeWordStep(const std::pair<Cube, Cube> &bitStep,
 
 WLTrace RecoverWLCheckerChoices(
     const Btor2IR &ir, const aiger &aig,
-    const std::unordered_map<Var, Lit> &equivalences, Var trueId,
+    const std::unordered_map<Var, Lit> &equivalences,
     const WordLayout &layout,
     const std::vector<std::pair<Cube, Cube>> &partial, bool validateAig) {
     if (partial.empty())
@@ -676,10 +676,6 @@ WLTrace RecoverWLCheckerChoices(
                 for (Lit literal : cube) {
                     const Var var = VarOf(literal);
                     const bool val = !Sign(literal);
-                    if (var == trueId) {
-                        if (!val) throw std::runtime_error("checker trace contradicts CNF true");
-                        continue;
-                    }
                     if (!var) {
                         // AIG/car constant true is literal 1, hence !Sign == false.
                         if (val) throw std::runtime_error("checker trace contains false");

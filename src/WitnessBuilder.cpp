@@ -190,7 +190,8 @@ bool WitnessBuilder::WriteWitness() {
 }
 
 
-bool WitnessBuilder::WriteCounterexample(const std::vector<std::pair<Cube, Cube>> &trace) {
+bool WitnessBuilder::WriteCounterexample(std::vector<std::pair<Cube, Cube>> trace) {
+    m_model->RestoreTrace(trace);
     return WriteAigerCounterexample(trace);
 }
 
@@ -274,7 +275,12 @@ bool WitnessBuilder::WriteBtor2Counterexample(
     return static_cast<bool>(output);
 }
 
-unsigned WitnessBuilder::BuildCube(const Cube &cube) {
+unsigned WitnessBuilder::BuildCube(Cube cube) {
+    m_model->RestoreCube(cube);
+    return BuildRawCube(cube);
+}
+
+unsigned WitnessBuilder::BuildRawCube(const Cube &cube) {
     std::vector<unsigned> lits;
     lits.reserve(cube.size());
     for (Lit lit : cube) {
@@ -291,6 +297,16 @@ unsigned WitnessBuilder::BuildClause(const Clause &clause) {
         negated_clause.push_back(ToAigerLit(~lit));
     }
     return Negate(BuildAnd(negated_clause));
+}
+
+
+unsigned WitnessBuilder::BuildResetLogic(const ResetWitness &reset) {
+    const unsigned init = ToAigerLit(MkLit(reset.initLatch));
+    aiger_add_latch(m_witnessAig, init, FalseLit(), nullptr);
+    aiger_add_reset(m_witnessAig, init, TrueLit());
+    for (const auto &gate : reset.gates)
+        aiger_add_and(m_witnessAig, gate.lhs, gate.rhs0, gate.rhs1);
+    return BuildRawCube(reset.constraints);
 }
 
 

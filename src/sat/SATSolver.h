@@ -38,6 +38,8 @@ class SATSolver {
         return m_slv->MLQP(strategy);
     }
 
+    Var MaxVar() const { return m_slv->MaxVar(); }
+
     Var GetNewVar() {
         return m_slv->GetNewVar();
     }

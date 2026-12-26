@@ -1,4 +1,5 @@
-// Exercise ShrinkInv and its public callers with the integration fixture.
+// Exercise invariant shrinking and the CNF interface shared by the checkers.
+#include "CheckerFactory.h"
 #include "IC3.h"
 #include <array>
 #include <functional>
@@ -214,8 +215,217 @@ static void PublicGetInv() {
     }
 }
 
-int main() {
+static void CompactModel(const char *path) {
+    Settings settings;
+    settings.aigFilePath = path;
+    settings.eq = 0;
+    Log log(0, false);
+    Model model(settings, log);
+    // Only input 3 and latches 5, 7 survive. No AND clauses mention them.
+    Check(model.GetModelInputs() == std::vector<Var>{1}, "input mapping");
+    Check(model.GetModelLatches() == std::vector<Var>{2, 3}, "latch mapping");
+    Check(model.GetPropertyCOIInputs().empty(), "transition-only input in property cone");
+    Check(model.IsInput(~MkLit(1)) && !model.IsInput(MkLit(2)) &&
+              model.IsLatch(MkLit(2)) && model.IsLatch(~MkLit(3)) &&
+              !model.IsLatch(MkLit(model.TrueId())) && !model.IsAnd(MkLit(2)), "compact variable kinds");
+    // CNF 4 is true, although circuit variable 4 is a latch outside the cone.
+    Check(model.GetCircuitGraph()->IsLatch(4) && model.GetCircuitGraph()->IsInput(1),
+          "original circuit kinds lost during compaction");
+    Check(model.NumVar() == 4 && model.TrueId() == 4 && model.GetDependencyVec().size() == 5,
+          "CNF upper bound");
+    Check(model.GetBad() == MkLit(3) && model.LookupPrime(MkLit(3)) == MkLit(2), "bad and next");
+    Check(model.LookupPrime(MkLit(2)) == ~MkLit(1) && model.EnsurePrimeK(~MkLit(2), 1) == MkLit(1),
+          "inverted next value");
+    for (Lit lit : {LIT_TRUE, LIT_FALSE, MkLit(3), ~MkLit(3), MkLit(5), ~MkLit(5), MkLit(7), ~MkLit(7)})
+        Check(model.FromCNFLit(model.ToCNFLit(lit)) == lit, "literal round trip");
+    Check(model.FromCNFLit(MkLit(4)) == LIT_TRUE && model.FromCNFLit(~MkLit(4)) == LIT_FALSE,
+          "constant polarity");
+
+    IC3 checker(settings, model, log);
+    Cube primed{MkLit(2), ~MkLit(2), MkLit(3), ~MkLit(3)};
+    checker.GetPrimed(primed);
+    Check(primed == Cube{~MkLit(1), MkLit(1), MkLit(2), ~MkLit(2)}, "state cube polarity");
+    Check(checker.Run() == CheckResult::Unsafe, "sparse counterexample");
+    auto trace = checker.GetCexTrace();
+    const auto internal = trace;
+    model.RestoreTrace(trace);
+    Check(trace.front().first == Cube{~MkLit(3)}, "restored input");
+    Check(trace.front().second == Cube{~MkLit(5), ~MkLit(7)}, "restored initial state");
+    Check(checker.GetCexTrace() == internal, "export changed the checker's CNF trace");
+    WitnessBuilder builder(settings, log, model);
+    builder.BeginWitness();
+    Check(builder.BuildRawCube({MkLit(2)}) == 4 && builder.BuildCube({MkLit(2)}) == 10,
+          "preprocessing and IC3 witness IDs");
+}
+
+static std::shared_ptr<aiger> ReadCircuit(const char *text) {
+    std::shared_ptr<aiger> aig(aiger_init(), aiger_reset);
+    if (const char *error = aiger_read_from_string(aig.get(), text))
+        throw std::runtime_error(error);
+    return aig;
+}
+
+static void GateResetNumbering() {
+    // Gate 4 drives both reset and next. The initial-step latch is appended after it.
+    auto aig = ReadCircuit("aag 4 2 1 0 1 1\n2\n4\n6 8 8\n6\n8 4 2\n");
+    Settings settings;
+    settings.eq = 0;
+    Log log(0, false);
+    Model model(settings, log, aig);
+    const auto &graph = *model.GetCircuitGraph();
+    Check(graph.IsLatch(3) && graph.IsAnd(4) && graph.IsLatch(5) &&
+              !graph.IsLatch(4) && !graph.IsAnd(5), "gate reset circuit kinds");
+    Check(model.IsLatch(MkLit(3)) && model.IsAnd(~MkLit(4)) && model.IsLatch(MkLit(5)) &&
+              !model.IsLatch(MkLit(4)) && !model.IsAnd(MkLit(5)), "gate reset CNF kinds");
+    Check(model.GetPropertyCOIInputs() == std::vector<Var>{1, 2}, "reset constraint inputs");
+    const Lit gatePrime = model.EnsurePrimeK(MkLit(4), 1);
+    Check(VarOf(gatePrime) > model.NumVar() && model.EnsurePrimeK(~MkLit(4), 1) == ~gatePrime,
+          "gate between two latches needs its own unrolling variable");
+}
+
+static void SolverMaxVar() {
+    Settings settings;
+    Log log(0, false);
+    Model model(settings, log, ReadCircuit("aag 1 1 0 0 0 1\n2\n2\n"));
+    for (auto kind : {MCSATSolver::minicore, MCSATSolver::minisat, MCSATSolver::cadical, MCSATSolver::kissat}) {
+        SATSolver solver(model, kind);
+        const SATSolver &view = solver;
+        const Var bound = view.MaxVar();
+        Check(bound >= model.NumVar() && view.MaxVar() == bound, "MaxVar changed the bound");
+        const Var aux = solver.GetNewVar();
+        Check(aux == bound + 1 && view.MaxVar() == aux, "MaxVar consumed an ID");
+        solver.AddClause({MkLit(aux + 5)});
+        Check(view.MaxVar() >= aux + 5, "MaxVar missed a clause variable");
+    }
+}
+
+static void L2SNumbering() {
+    auto aig = ReadCircuit("aag 4 3 1 0 0 0 0 1\n2\n4\n6\n8 6 0\n1\n8\n");
+    Settings settings;
+    settings.alg = MCAlgorithm::L2S;
+    settings.eq = 0;
+    Log log(0, false);
+    Model model(settings, log, aig);
+    Check(model.GetCircuitGraph()->modelLatches == std::vector<Var>{4}, "L2S raw latch");
+    auto checker = CreateBitLevelChecker(settings, model, log);
+    Check(checker->Run() == CheckResult::Unsafe, "L2S lost a fair loop");
+    Check(model.IsInput(MkLit(1)) && !model.IsInput(MkLit(2)) && model.IsInput(MkLit(3)),
+          "L2S save input spans a latch");
+    Check(model.GetPropertyCOIInputs() == std::vector<Var>{1, 3}, "L2S property input order");
+    Check(model.LookupPrime(MkLit(2)) == MkLit(1), "L2S rebuilt next value");
+}
+
+static void InnardInitialState() {
+    // a and b stay zero. The cube {a & b} contradicts the initial state
+    // even though it contains no latch literal that conflicts with a reset.
+    auto aig = ReadCircuit("aag 5 0 4 0 1 1\n2 2 0\n4 4 0\n6 10 0\n8 6 0\n8\n10 2 4\n");
+    Settings settings;
+    settings.alg = MCAlgorithm::FCAR;
+    settings.eq = 0;
+    settings.internalSignals = true;
+    Log log(0, false);
+    Model model(settings, log, aig);
+    Check(model.GetInnards().size() == 1, "missing internal gate");
+    auto checker = CreateBitLevelChecker(settings, model, log);
+    Check(checker->Run() == CheckResult::Safe, "FCAR accepted an impossible initial cube");
+}
+
+static void IncrementalNumbering() {
+    // Inputs 1, 2 and latch 3 are outside the cone. Gate 8 is a justice signal.
+    auto aig = ReadCircuit("aag 8 2 5 0 1 0 0 1\n2\n4\n6 6 0\n8 0 1\n10 8 1\n"
+                           "12 10 1\n14 12 1\n1\n16\n16 14 12\n");
+    Settings settings;
+    settings.alg = MCAlgorithm::KLIVE;
+    settings.eq = 0;
+    settings.internalSignals = true;
+    settings.solver = MCSATSolver::minisat;
+    Log log(0, false);
+    Model model(settings, log, aig);
+    Check(model.GetInnards().size() == 1 && model.NumVar() == 7, "compact in-memory model");
+    const Lit gate = MkLit(model.GetInnards().front());
+    const Lit next = model.LookupPrime(gate);
+    const Var constant = model.TrueId();
+    Check(!model.IsLatch(gate) && model.FromCNFLit(gate) == MkLit(8), "internal gate mapping");
+    auto checkAuxiliary = [&](Lit lit) {
+        Check(!model.IsInput(lit) && !model.IsLatch(lit) && !model.IsAnd(lit),
+              "auxiliary variable classified as a circuit node");
+    };
+    checkAuxiliary(LIT_FALSE);
+    checkAuxiliary(~MkLit(constant));
+    checkAuxiliary(next);
+    auto frame = std::make_shared<SATSolver>(model, settings.solver);
+    auto lift = std::make_shared<SATSolver>(model, settings.solver);
+    frame->AddTrans();
+    lift->AddTrans();
+    IC3 checker(settings, model, log);
+    for (int k = 1; k <= 100; ++k) {
+        const Lit unrolled = model.EnsurePrimeK(gate, k + 1);
+        checkAuxiliary(unrolled);
+        const Var reserved = lift->GetNewVar();
+        lift->AddClause({~MkLit(reserved)});
+        const Lit added = ExtendKLive(model, {frame}, lift);
+        Check(VarOf(added) > reserved && VarOf(added) > VarOf(unrolled), "KLive ID collision");
+        checkAuxiliary(unrolled);
+        checkAuxiliary(MkLit(reserved));
+        Check(!model.IsLatch(gate) && !model.IsAnd(added) &&
+                  model.IsAnd(gate) && model.IsAnd(model.GetBad()), "KLive variable kinds");
+        Check(model.TrueId() == constant && model.LookupPrime(gate) == next &&
+                  model.EnsurePrimeK(gate, k + 1) == unrolled, "KLive changed an existing ID");
+        Check(model.IsLatch(added) && model.GetInitialState().back() == ~added &&
+                  model.LookupPrime(~added) == ~model.LookupPrime(added), "KLive latch mapping");
+        Cube primed{gate, ~gate, added, ~added};
+        checker.GetPrimed(primed);
+        Check(primed == Cube{next, ~next, model.EnsurePrimeK(added, 1), model.EnsurePrimeK(~added, 1)},
+              "priming innards and appended latches");
+        Check(model.GetDependencyVec().size() == model.NumVar() + 1, "KLive dependency bound");
+        Check(lift->Solve({added}) && lift->Solve({~added}), "auxiliary clause constrained KLive");
+    }
+}
+
+static void KLiveTemporaryClauses() {
+    // One retained input, one latch q. Two released MiniSat activations used to
+    // overlap the gates for next(k) and reject valid assignments with q = k = 0.
+    auto aig = ReadCircuit("aag 4 3 1 0 0 0 0 1\n2\n4\n6\n8 6 0\n1\n8\n");
+    Settings settings;
+    settings.alg = MCAlgorithm::KLIVE;
+    settings.eq = 0;
+    Log log(0, false);
+    Model model(settings, log, aig);
+    auto lift = std::make_shared<SATSolver>(model, MCSATSolver::minisat);
+    lift->AddTrans();
+    const Lit q = model.GetBad();
+    for (int i = 0; i < 2; ++i) {
+        lift->AddTempClause({q});
+        Check(lift->Solve({q}), "temporary clause");
+        lift->ReleaseTempClause();
+    }
+    const Lit k = ExtendKLive(model, {}, lift);
+    const Lit next = model.LookupPrime(k);
+    const Lit bad = model.GetBad();
+    const Lit input = MkLit(model.GetModelInputs().front());
+    for (bool i : {false, true})
+        for (bool a : {false, true})
+            for (bool b : {false, true}) {
+                Cube c{i ? input : ~input, a ? q : ~q, b ? k : ~k,
+                       (a || b) ? next : ~next, (a && b) ? bad : ~bad};
+                Check(lift->Solve(c), "valid KLive transition was blocked");
+                c[3] = ~c[3];
+                Check(!lift->Solve(c), "incorrect KLive next value");
+                c[3] = ~c[3];
+                c[4] = ~c[4];
+                Check(!lift->Solve(c), "incorrect KLive bad value");
+            }
+}
+
+int main(int argc, char **argv) {
     try {
+        if (argc > 1) CompactModel(argv[1]);
+        GateResetNumbering();
+        SolverMaxVar();
+        L2SNumbering();
+        InnardInitialState();
+        IncrementalNumbering();
+        KLiveTemporaryClauses();
         RandomInvariants();
         FeasClosure();
         LivenessContexts();

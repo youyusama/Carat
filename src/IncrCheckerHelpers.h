@@ -16,6 +16,11 @@
 
 namespace car {
 
+class SATSolver;
+
+Lit ExtendKLive(Model &model, const std::vector<std::shared_ptr<SATSolver>> &frames,
+                const std::shared_ptr<SATSolver> &lift, const std::shared_ptr<SATSolver> &init = nullptr);
+
 struct State {
     State(std::shared_ptr<State> inPreState,
           const Cube &inInputs,

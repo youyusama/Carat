@@ -81,9 +81,10 @@ const WLTrace &WLChecker::GetTrace() {
     if (m_cegar) return m_cegar->GetTrace();
     if (m_trace.steps.empty()) {
         const auto &ir = m_resize ? m_resize->IR() : m_model.PropertyIR();
+        auto trace = m_checker->GetCexTrace();
+        m_bitModel->RestoreTrace(trace);
         auto choices = RecoverWLCheckerChoices(ir, *m_bitModel->GetAiger(),
-            m_bitModel->GetEquivalenceMap(), m_bitModel->TrueId(),
-            m_layout, m_checker->GetCexTrace());
+            m_bitModel->GetEquivalenceMap(), m_layout, trace);
         m_trace = m_resize ? m_resize->RestoreTrace(choices) : std::move(choices);
     }
     return m_trace;

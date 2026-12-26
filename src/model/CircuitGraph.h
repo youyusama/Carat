@@ -68,10 +68,10 @@ class CircuitGraph {
     std::vector<Cube> justice;
     Cube fairness;
 
-    // variables for query
-    std::unordered_set<Var> inputsSet;
-    std::unordered_set<Var> latchesSet;
-    std::unordered_set<Var> andsSet;
+    // The full lists include nodes outside the COI. New IDs are appended in order.
+    bool IsInput(Var v) const { return std::binary_search(inputs.begin(), inputs.end(), v); }
+    bool IsLatch(Var v) const { return latchNextMap.count(v) != 0; }
+    bool IsAnd(Var v) const { return std::binary_search(ands.begin(), ands.end(), v); }
 
     // latch maps
     std::unordered_map<Var, Lit> latchNextMap;
@@ -81,8 +81,6 @@ class CircuitGraph {
     void COIRefine();
 
     void CollectPropertyCOIInputs();
-
-    Var NewModelVar();
 
     Var NewInputVar();
 

@@ -3,6 +3,8 @@
 #include "SATSim.h"
 #include "WitnessBuilder.h"
 #include <bitset>
+#include <numeric>
+#include <stdexcept>
 
 #include "cadical/src/cadical.hpp"
 
@@ -209,9 +211,6 @@ void Model::InitializeFromAiger() {
     LOG_L(m_log, 1, "COI Refined Model: ",
           m_circuitGraph->modelInputs.size(), " inputs, ", m_circuitGraph->modelLatches.size(), " latches, ", m_circuitGraph->modelGates.size(), " gates.");
 
-    m_cnfTrueVar = m_circuitGraph->NewModelVar();
-    m_maxId = m_cnfTrueVar;
-
     // try to find equivalences
     m_equivalenceManager = std::make_shared<EquivalenceManager>();
     if (m_settings.eq == 1) {
@@ -229,34 +228,9 @@ void Model::InitializeFromAiger() {
     // apply the equivalences to the circuit graph
     ApplyEquivalence();
 
-    // initial state
-    CollectInitialState();
-
-    // constraints
-    CollectConstraints();
-
-    // prime variable mapping
-    CollectNextValueMapping();
-
-    // internal signals
-    if (m_settings.internalSignals) {
-        CollectInnards();
-    }
-
-    // transform to CNF
-    CollectClauses();
-
-    // DAG clause simplification on raw clauses
-    SimplifyDAGClauses();
-
-    // lower raw clauses to CNF clauses
-    CollectCNFClauses();
-
-    // update dependency by DAG CNF
-    UpdateDependencyVecDAGCNF();
-
-    // further Clause simplification
-    SimplifyClauses();
+    // L2S edits the raw circuit first and calls Rebuild before creating a checker.
+    if (m_settings.alg == MCAlgorithm::L2S) return;
+    BuildCNF();
 
     LOG_L(m_log, 1, "Model reduced: ",
           m_circuitGraph->modelInputs.size(), " inputs, ", m_circuitGraph->modelLatches.size(), " latches, ", m_circuitGraph->modelGates.size(), " gates.");
@@ -280,13 +254,28 @@ const EquivalenceWitness &Model::GetEquivalenceWitness() {
 }
 
 
+void Model::RestoreCube(Cube &cube) const {
+    for (Lit &lit : cube) lit = FromCNFLit(lit);
+}
+
+void Model::RestoreTrace(std::vector<std::pair<Cube, Cube>> &trace) const {
+    for (auto &[inputs, latches] : trace) {
+        RestoreCube(inputs);
+        RestoreCube(latches);
+    }
+}
+
+
 void Model::RefineWitnessPropertyLit(WitnessBuilder &builder) {
     const EquivalenceWitness &witness = GetEquivalenceWitness();
     builder.RegisterEquivalenceWitness(witness);
 
-    // Cons_pre := (& eq_clauses) & (| reached_state_cubes)
+    // Combine the initial-step condition, equivalences and reached states.
     std::vector<unsigned> preprocess_terms;
-    preprocess_terms.reserve(witness.equivalence_clauses.size() + 1);
+    preprocess_terms.reserve(witness.equivalence_clauses.size() + 2);
+    // The reset latch and gates must occupy their circuit IDs before adding proof gates.
+    if (m_resetWitness.initLatch != VAR_UNDEF)
+        preprocess_terms.push_back(builder.BuildResetLogic(m_resetWitness));
     for (const Clause &clause : witness.equivalence_clauses) {
         preprocess_terms.push_back(builder.BuildClause(clause));
     }
@@ -294,7 +283,7 @@ void Model::RefineWitnessPropertyLit(WitnessBuilder &builder) {
         std::vector<unsigned> state_terms;
         state_terms.reserve(witness.reached_state_cubes.size());
         for (const Cube &cube : witness.reached_state_cubes) {
-            state_terms.push_back(builder.BuildCube(cube));
+            state_terms.push_back(builder.BuildRawCube(cube));
         }
         preprocess_terms.push_back(builder.BuildOr(state_terms));
     }
@@ -395,7 +384,7 @@ void Model::BuildEquivalenceWitness() {
 
 
 void Model::EliminateGateResets() {
-    Var init_latch = VAR_UNDEF;
+    Var &init_latch = m_resetWitness.initLatch;
     std::vector<Var> latches = m_circuitGraph->modelLatches;
 
     for (Var latch : latches) {
@@ -410,16 +399,83 @@ void Model::EliminateGateResets() {
 
         Lit init_eq = MakeXNOR(MkLit(latch), reset);
         Lit init_constraint = MakeOR(~MkLit(init_latch), init_eq);
+        m_resetWitness.constraints.push_back(init_constraint);
         m_circuitGraph->constraints.emplace_back(init_constraint);
         m_circuitGraph->numConstraints++;
         SetLatchReset(latch, MkLit(latch));
     }
 
     if (init_latch != VAR_UNDEF) {
-        m_hasResetGateInit = true;
+        // Preserve the definitions before equivalence reduction rewrites their fanins.
+        for (Var v = init_latch + 1; v <= m_circuitGraph->numVar; ++v) {
+            const auto &gate = m_circuitGraph->gatesMap.at(v);
+            m_resetWitness.gates.push_back({ToAigerLit(MkLit(v)), ToAigerLit(gate.fanins[0]),
+                                            ToAigerLit(gate.fanins[1])});
+        }
         m_circuitGraph->COIRefine();
         m_circuitGraph->CollectPropertyCOIInputs();
     }
+}
+
+
+void Model::BuildCNFMapping() {
+    // SAT simulation can leave tables and solvers sized for the full circuit.
+    ResetLatchEquivalenceSolvers();
+    m_gateEqSolver.reset();
+    std::vector<Lit>().swap(m_lookupPrime);
+    std::vector<std::vector<Var>>().swap(m_dependencyVec);
+
+    const auto &graph = *m_circuitGraph;
+    auto &ids = m_cnf.rawToCnf;
+    ids.assign(static_cast<size_t>(graph.numVar) + 1, VAR_UNDEF);
+
+    // A latch or its next-state value can be observable without occurring in a clause.
+    auto mark = [&](Lit lit) {
+        assert(VarOf(lit) < ids.size());
+        if (!IsConst(lit)) ids[VarOf(lit)] = 1;
+    };
+    for (const Clause &cls : m_rawClauses)
+        for (Lit lit : cls) mark(lit);
+    for (Var input : graph.modelInputs) mark(MkLit(input));
+    for (Var latch : graph.modelLatches) {
+        mark(MkLit(latch));
+        mark(graph.latchNextMap.at(latch));
+    }
+    for (Lit lit : graph.constraints) mark(lit);
+    mark(m_bad);
+    for (Var g : m_innardsVec) mark(MkLit(g));
+
+    // Preserve variable order and reserve the last CNF variable for constant true.
+    auto &raw = m_cnf.cnfToRaw;
+    for (Var v = 1; v < ids.size(); ++v) {
+        if (!ids[v]) continue;
+        ids[v] = static_cast<Var>(raw.size());
+        raw.push_back(v);
+    }
+    // Reserve private primed gates and the constant outside original IDs.
+    m_cnfTrueVar = static_cast<Var>(raw.size() + m_innardsVec.size());
+    raw.resize(m_cnfTrueVar + 1, VAR_UNDEF);
+    m_maxId = m_cnfTrueVar;
+    if (!m_innardsVec.empty()) {
+        auto levels = std::move(m_innardsLvl);
+        m_innards.clear();
+        m_innardsLvl.clear();
+        for (auto &g : m_innardsVec) {
+            m_innardsLvl[ids[g]] = levels.at(g);
+            g = ids[g];
+            m_innards.insert(g);
+        }
+    }
+
+    for (Var v : graph.modelInputs) m_cnf.inputs.push_back(ids[v]);
+    for (Var v : graph.modelLatches) m_cnf.latches.push_back(ids[v]);
+    for (Var v : graph.modelGates)
+        if (ids[v]) m_cnf.gates.push_back(ids[v]);
+    for (Var v : graph.propertyCOIInputs) {
+        assert(ids[v] != VAR_UNDEF);
+        m_cnf.propertyInputs.push_back(ids[v]);
+    }
+    LOG_L(m_log, 1, "CNF variables: ", graph.numVar, " -> ", m_cnfTrueVar);
 }
 
 
@@ -461,15 +517,13 @@ void Model::CollectConstraints() {
 }
 
 
-void Model::CollectNextValueMapping() {
-    // reset
-    m_maxId = m_circuitGraph->numVar;
+void Model::CollectNextValueMapping(const std::vector<Var> &latches) {
     m_primeMaps.clear();
     m_lookupPrime.clear();
     m_primeMaps.push_back(std::unordered_map<Var, Lit, std::hash<Var>>());
 
-    for (Var l : m_circuitGraph->latches) {
-        SetPrimeMap0(l, ToCNFLit(m_circuitGraph->latchNextMap[l]));
+    for (Var l : latches) {
+        SetPrimeMap0(VarOf(ToCNFLit(MkLit(l))), ToCNFLit(m_circuitGraph->latchNextMap.at(l)));
     }
 }
 
@@ -583,16 +637,60 @@ Lit Model::MakeITE(Lit i, Lit t, Lit e) {
 }
 
 
-void Model::Rebuild() {
+void Model::BuildPreprocessingCNF() {
+    // SAT simulation and equivalence checks index the original circuit.
+    // Reserve true in this temporary encoding without adding a circuit node.
+    m_cnfTrueVar = m_circuitGraph->numVar + 1;
+    m_maxId = m_cnfTrueVar;
+    auto &ids = m_cnf.rawToCnf;
+    ids.resize(static_cast<size_t>(m_cnfTrueVar) + 1);
+    std::iota(ids.begin(), ids.end(), Var{0});
     CollectInitialState();
     CollectConstraints();
-    CollectNextValueMapping();
+    CollectNextValueMapping(m_circuitGraph->latches);
     CollectClauses();
     SimplifyDAGClauses();
     CollectCNFClauses();
     UpdateDependencyVecDAGCNF();
-    SimplifyClauses();
+}
 
+
+void Model::BuildCNF() {
+    if (m_settings.internalSignals) CollectInnards();
+    CollectClauses();
+    SimplifyDAGClauses();
+    BuildCNFMapping();
+    CollectInitialState();
+    CollectConstraints();
+    CollectNextValueMapping(m_circuitGraph->modelLatches);
+    CollectCNFClauses();
+    // A frozen innard depends only on latches, other innards or constants.
+    // The last literal of each simplified DAG clause identifies its output.
+    if (!m_innards.empty()) {
+        Var id = TrueId() - m_innardsVec.size();
+        for (Var g : m_innardsVec) SetPrimeMap0(g, MkLit(id++));
+        const size_t end = m_cnfClauses.size();
+        for (size_t i = 0; i < end; ++i) {
+            if (!m_innards.count(VarOf(m_cnfClauses[i].back()))) continue;
+            Clause next = m_cnfClauses[i];
+            for (auto &l : next)
+                if (VarOf(l) != TrueId()) l = LookupPrime(l);
+            m_cnfClauses.push_back(std::move(next));
+        }
+        LOG_L(m_log, 1, "Primed innards: ", m_innards.size());
+    }
+    UpdateDependencyVecDAGCNF();
+    SimplifyClauses();
+}
+
+void Model::Rebuild() {
+    m_cnf = {};
+    m_innards.clear();
+    m_innardsVec.clear();
+    m_innardsLvl.clear();
+    m_circuitGraph->bad = {m_bad};
+    m_circuitGraph->CollectPropertyCOIInputs();
+    BuildCNF();
     LOG_L(m_log, 1, "Model rebuilt: ",
           m_circuitGraph->modelInputs.size(), " inputs, ", m_circuitGraph->modelLatches.size(), " latches, ", m_circuitGraph->modelGates.size(), " gates.");
     LOG_L(m_log, 1, "Transformed model: ", m_cnfClauses.size(), " clauses, ", m_simpClauses.size(), " simplified clauses.");
@@ -676,6 +774,20 @@ std::vector<Var> Model::GetCOIDomain(const Cube &c) {
 }
 
 
+Lit Model::ToCNFLit(Lit lit) const {
+    if (IsConst(lit)) return IsConstTrue(lit) ? MkLit(TrueId()) : ~MkLit(TrueId());
+    const Var v = VarOf(lit);
+    assert(v < m_cnf.rawToCnf.size() && m_cnf.rawToCnf[v] != VAR_UNDEF);
+    return MkLit(m_cnf.rawToCnf[v], Sign(lit));
+}
+
+Lit Model::FromCNFLit(Lit lit) const {
+    if (VarOf(lit) == TrueId()) return Sign(lit) ? LIT_FALSE : LIT_TRUE;
+    const Var raw = RawVar(lit);
+    assert(raw != VAR_UNDEF);
+    return MkLit(raw, Sign(lit));
+}
+
 Clause Model::ToCNFClause(const Clause &cls) const {
     Clause out;
     out.reserve(cls.size());
@@ -712,15 +824,13 @@ int Model::InnardsLogiclvlDFS(Var id) {
     if (it != m_innardsLvl.end())
         return it->second;
     int lvl = 0;
-    if (m_circuitGraph->andsSet.find(id) != m_circuitGraph->andsSet.end()) {
-        auto gate = m_circuitGraph->gatesMap[id];
-        for (auto fanin : gate.fanins) {
+    const auto &gates = m_circuitGraph->gatesMap;
+    if (auto gate = gates.find(id); gate != gates.end()) {
+        for (Lit fanin : gate->second.fanins) {
             int fanin_lvl = InnardsLogiclvlDFS(VarOf(fanin));
             if (fanin_lvl + 1 > lvl)
                 lvl = fanin_lvl + 1;
         }
-    } else {
-        lvl = 0;
     }
     m_innardsLvl.insert(std::pair<int, int>(id, lvl));
     return lvl;
@@ -728,55 +838,17 @@ int Model::InnardsLogiclvlDFS(Var id) {
 
 
 void Model::CollectInnards() {
-    for (size_t i = 0; i < m_circuitGraph->modelGates.size(); i++) {
-        Var g = m_circuitGraph->modelGates[i];
-
-        // decide whether the gate is an innard
-        bool is_innard = true;
-        for (Lit fanin : m_circuitGraph->gatesMap[g].fanins) {
-            bool b = IsConstant(fanin) ||
-                     IsLatch(fanin) ||
-                     m_innards.find(VarOf(fanin)) != m_innards.end();
-            is_innard &= b;
-        }
-
-        // the gate is an innard
-        if (is_innard) {
-            m_innards.emplace(g);
+    for (Var g : m_circuitGraph->modelGates) {
+        const auto &gate = m_circuitGraph->gatesMap.at(g);
+        if (std::all_of(gate.fanins.begin(), gate.fanins.end(), [&](Lit l) {
+                return IsConst(l) || m_circuitGraph->IsLatch(VarOf(l)) || m_innards.count(VarOf(l));
+            })) {
+            m_innards.insert(g);
+            m_innardsVec.push_back(g);
             InnardsLogiclvlDFS(g);
-
-            // build a new gate
-            CircuitGate gate(m_circuitGraph->gatesMap[g]);
-            if (!HasPrimeMap0(g)) {
-                SetPrimeMap0(g, MkLit(GetNewVar()));
-            }
-            Var p_fanout = VarOf(LookupPrime(MkLit(g)));
-            gate.fanout = p_fanout;
-            assert(p_fanout > 0);
-
-            for (size_t i = 0; i < gate.fanins.size(); i++) {
-                Lit fanin = gate.fanins[i];
-                Lit p_fanin;
-                if (IsLatch(fanin)) {
-                    p_fanin = LookupPrime(fanin);
-                } else if (IsConstant(fanin)) {
-                    if (IsTrue(fanin))
-                        p_fanin = LIT_TRUE;
-                    else
-                        p_fanin = LIT_FALSE;
-                } else if (IsAnd(fanin)) {
-                    p_fanin = LookupPrime(fanin);
-                }
-                gate.fanins[i] = p_fanin;
-            }
-            m_circuitGraph->gatesMap[p_fanout] = gate;
         }
     }
-    for (Var g_id : m_innards) m_circuitGraph->modelGates.emplace_back(VarOf(LookupPrime(MkLit(g_id))));
-    m_innardsVec.assign(m_innards.begin(), m_innards.end());
-    std::sort(m_innardsVec.begin(), m_innardsVec.end());
 }
-
 
 void Model::SimplifyClauses() {
     if (!m_settings.cadicalSimp) return;
@@ -787,13 +859,13 @@ void Model::SimplifyClauses() {
         solver->clause(ToSignedVec(c));
     }
     // freeze variables
-    for (auto v : m_circuitGraph->modelInputs) solver->freeze(v);
-    for (auto v : m_circuitGraph->modelLatches) {
+    for (auto v : GetModelInputs()) solver->freeze(v);
+    for (auto v : GetModelLatches()) {
         solver->freeze(v);
         solver->freeze(static_cast<int>(VarOf(LookupPrime(MkLit(v)))));
     }
     // freeze constraints
-    for (Lit i : m_circuitGraph->constraints) solver->freeze(static_cast<int>(VarOf(i)));
+    for (Lit i : m_constraints) solver->freeze(static_cast<int>(VarOf(i)));
     if (m_settings.internalSignals) {
         for (Var i : m_innardsVec) {
             solver->freeze(i);
@@ -801,7 +873,7 @@ void Model::SimplifyClauses() {
         }
     }
     solver->freeze(TrueId());
-    solver->freeze(static_cast<int>(VarOf(m_bad)));
+    solver->freeze(static_cast<int>(VarOf(GetBad())));
 
     class CarClauseIterator : public CaDiCaL::ClauseIterator {
       public:
@@ -831,16 +903,10 @@ void Model::SimplifyDAGClauses() {
     for (auto v : m_circuitGraph->modelInputs) simplifier.FreezeVar(v);
     for (auto v : m_circuitGraph->modelLatches) {
         simplifier.FreezeVar(v);
-        simplifier.FreezeVar(VarOf(LookupPrime(MkLit(v))));
+        simplifier.FreezeVar(VarOf(m_circuitGraph->latchNextMap.at(v)));
     }
     for (Lit i : m_circuitGraph->constraints) simplifier.FreezeVar(VarOf(i));
-    if (m_settings.internalSignals) {
-        for (Var i : m_innardsVec) {
-            simplifier.FreezeVar(i);
-            simplifier.FreezeVar(VarOf(LookupPrime(MkLit(i))));
-        }
-    }
-    simplifier.FreezeVar(TrueId());
+    for (Var g : m_innardsVec) simplifier.FreezeVar(g);
     simplifier.FreezeVar(VarOf(m_bad));
 
     m_rawClauses = simplifier.Simplify(m_rawClauses);
@@ -1002,13 +1068,7 @@ void Model::SimplifyModelBySATSimulation() {
     if (m_gateEqSolver != nullptr) m_gateEqSolver = nullptr;
     ResetLatchEquivalenceSolvers();
 
-    CollectInitialState();
-    CollectConstraints();
-    CollectNextValueMapping();
-    CollectClauses();
-    SimplifyDAGClauses();
-    CollectCNFClauses();
-    UpdateDependencyVecDAGCNF();
+    BuildPreprocessingCNF();
 
     auto start_time = std::chrono::steady_clock::now();
     m_log.Tick();
@@ -1206,15 +1266,7 @@ void Model::ResetLatchEquivalenceSolvers() {
 void Model::EnsureLatchEqBaseSolver() {
     if (m_latchEqBaseSolver != nullptr) return;
 
-    if (m_cnfClauses.empty()) {
-        CollectInitialState();
-        CollectConstraints();
-        CollectNextValueMapping();
-        CollectClauses();
-        SimplifyDAGClauses();
-        CollectCNFClauses();
-        UpdateDependencyVecDAGCNF();
-    }
+    if (m_cnfClauses.empty()) BuildPreprocessingCNF();
 
     m_latchEqBaseSolver = std::make_unique<minicore::Solver>();
     m_latchEqBaseSolver->setRestartLimit(1);
@@ -1230,12 +1282,7 @@ void Model::EnsureLatchEqIndSolver() {
 
     if (m_cnfClauses.empty()) {
         ApplyEquivalence();
-        CollectConstraints();
-        CollectNextValueMapping();
-        CollectClauses();
-        SimplifyDAGClauses();
-        CollectCNFClauses();
-        UpdateDependencyVecDAGCNF();
+        BuildPreprocessingCNF();
     }
 
     m_latchEqIndSolver = std::make_unique<minicore::Solver>();
@@ -1263,7 +1310,7 @@ bool Model::CheckLatchEquivalenceBase(Lit aLit, Lit bLit) {
     bool has_init_b = TryGetConstInit(bLit, init_b);
 
     if (has_init_a && has_init_b) return init_a == init_b;
-    if (!m_hasResetGateInit) return false;
+    if (m_resetWitness.initLatch == VAR_UNDEF) return false;
 
     EnsureLatchEqBaseSolver();
     Clause c1 = ToCNFClause(Clause{aLit, bLit});
@@ -1338,12 +1385,7 @@ bool Model::CheckGateEquivalenceBySAT(Lit aLit, Lit bLit) {
     if (m_gateEqSolver == nullptr) {
         if (m_cnfClauses.empty()) {
             ApplyEquivalence();
-            CollectConstraints();
-            CollectNextValueMapping();
-            CollectClauses();
-            SimplifyDAGClauses();
-            CollectCNFClauses();
-            UpdateDependencyVecDAGCNF();
+            BuildPreprocessingCNF();
         }
 
         m_gateEqSolver = std::make_unique<minicore::Solver>();
@@ -1400,7 +1442,24 @@ bool Model::CheckGateEquivalenceBySAT(Lit aLit, Lit bLit) {
 }
 
 
-int Model::KLivenessIncrement() {
+// KLive appends one latch followed by its gates. Preserve all existing IDs.
+void Model::ExtendCNFMapping(Var latch) {
+    assert(latch == m_cnf.rawToCnf.size());
+    for (Var v = latch; v <= m_circuitGraph->numVar; ++v) {
+        const Var id = GetNewVar();
+        m_cnf.rawToCnf.push_back(id);
+        m_cnf.cnfToRaw.resize(id + 1, VAR_UNDEF);
+        m_cnf.cnfToRaw[id] = v;
+        if (v == latch)
+            m_cnf.latches.push_back(id);
+        else
+            m_cnf.gates.push_back(id);
+    }
+}
+
+
+int Model::KLivenessIncrement(Var solverMax) {
+    m_maxId = std::max(m_maxId, solverMax);
     Var latch = NewLatchVar();
     Lit k = MkLit(latch);
     Lit q = m_bad;
@@ -1413,11 +1472,13 @@ int Model::KLivenessIncrement() {
     // q_k = q & k
     m_bad = MakeAND(q, k);
 
+    ExtendCNFMapping(latch);
+    const Lit mapped = ToCNFLit(k);
     m_kliveStep++;
 
     // store signals
     m_kliveSignals.resize(m_kliveStep + 1);
-    m_kliveSignals[m_kliveStep] = k;
+    m_kliveSignals[m_kliveStep] = mapped;
 
     // get clauses
     m_kliveTransClauses.resize(m_kliveStep + 1);
@@ -1439,7 +1500,7 @@ int Model::KLivenessIncrement() {
 
     // update DAG dependency
     size_t required_size =
-        std::max(m_dependencyVec.size(), static_cast<size_t>(m_circuitGraph->numVar) + 1);
+        std::max(m_dependencyVec.size(), static_cast<size_t>(NumVar()) + 1);
     m_dependencyVec.resize(required_size);
 
     for (const Clause &cls : k_cnf_clauses) {
@@ -1452,8 +1513,8 @@ int Model::KLivenessIncrement() {
     m_kliveTransClauses[m_kliveStep] = k_cnf_clauses;
 
     // rebuild manually
-    m_initialState.emplace_back(~k);
-    SetPrimeMap0(latch, ToCNFLit(next));
+    m_initialState.emplace_back(~mapped);
+    SetPrimeMap0(VarOf(mapped), ToCNFLit(next));
     m_rawClauses.insert(m_rawClauses.end(), k_clauses.begin(), k_clauses.end());
     m_cnfClauses.insert(m_cnfClauses.end(), k_cnf_clauses.begin(), k_cnf_clauses.end());
     if (m_settings.cadicalSimp)

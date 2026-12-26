@@ -24,6 +24,12 @@ struct EquivalenceWitness {
     bool has_reached_state_region{false};
 };
 
+struct ResetWitness {
+    Var initLatch{VAR_UNDEF};
+    std::vector<aiger_and> gates;
+    Cube constraints;
+};
+
 class WitnessBuilder {
   public:
     WitnessBuilder(const Settings &settings,
@@ -36,7 +42,7 @@ class WitnessBuilder {
     void BeginWitness();
 
     bool WriteWitness();
-    bool WriteCounterexample(const std::vector<std::pair<Cube, Cube>> &trace);
+    bool WriteCounterexample(std::vector<std::pair<Cube, Cube>> trace);
     bool WriteCounterexample(const WLTrace &trace);
 
     unsigned GetPropertyLit() const { return m_propertyLit; }
@@ -46,7 +52,9 @@ class WitnessBuilder {
     unsigned FalseLit() const { return ToAigerLit(LIT_FALSE); }
     unsigned Negate(unsigned lit) const { return lit ^ 1U; }
 
-    unsigned BuildCube(const Cube &cube);
+    unsigned BuildCube(Cube cube);
+    unsigned BuildRawCube(const Cube &cube);
+    unsigned BuildResetLogic(const ResetWitness &reset);
     unsigned BuildClause(const Clause &clause);
     unsigned BuildAnd(const std::vector<unsigned> &lits);
     unsigned BuildOr(const std::vector<unsigned> &lits);

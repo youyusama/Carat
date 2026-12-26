@@ -90,7 +90,7 @@ std::shared_ptr<aiger> GenerateWLAig(const Btor2IR &ir,
 
 // Reverse the port mapping of GenerateWLAig into this IR's execution choices.
 // The IR, original AIG and layout must belong to the same bitblast build.
-// Equivalences and trueId describe the checker's preprocessing of that AIG.
+// The trace and equivalences both use the original AIG numbering.
 // Restore initial latches, fill absent free choices with zero, and omit derived
 // successor states. No-next IR states remain per-frame choices, encoded as inputs.
 // Optional AIG replay checks constraints/bad/pins; without it callers validate
@@ -98,7 +98,7 @@ std::shared_ptr<aiger> GenerateWLAig(const Btor2IR &ir,
 // resize restoration or live Bitblastor/Boolector instance is needed here.
 WLTrace RecoverWLCheckerChoices(
     const Btor2IR &ir, const aiger &aig,
-    const std::unordered_map<Var, Lit> &equivalences, Var trueId,
+    const std::unordered_map<Var, Lit> &equivalences,
     const WordLayout &layout,
     const std::vector<std::pair<Cube, Cube>> &partial, bool validateAig = true);
 

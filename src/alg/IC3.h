@@ -95,10 +95,9 @@ class IC3 : public IncrAlg {
 
     void GeneralizePredecessor(const std::shared_ptr<State> &predecessorState, const std::shared_ptr<State> &successorState);
 
-    inline void GetPrimed(Cube &p) {
-        for (auto &x : p) {
-            x = m_model.EnsurePrimeK(x, 1);
-        }
+    // State cubes contain only latches and registered innards.
+    void GetPrimed(Cube &cube) const {
+        for (Lit &lit : cube) lit = m_model.LookupPrime(lit);
     }
     std::string FramesInfo() const;
 

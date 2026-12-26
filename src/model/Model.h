@@ -92,37 +92,17 @@ class Model {
     Model(Settings settings, Log &log);
     Model(Settings settings, Log &log, std::shared_ptr<aiger> aig);
 
-    inline Var TrueId() {
-        return m_cnfTrueVar;
-    }
+    // Checker-facing variables always use the final CNF numbering.
+    Var TrueId() const { return m_cnfTrueVar; }
+    Var NumVar() const { return static_cast<Var>(m_cnf.cnfToRaw.size() - 1); }
 
-    inline unsigned NumVar() {
-        return m_circuitGraph->numVar;
-    }
+    bool IsTrue(Lit lit) const { return lit == LIT_TRUE || lit == MkLit(TrueId()); }
+    bool IsFalse(Lit lit) const { return lit == LIT_FALSE || lit == ~MkLit(TrueId()); }
+    bool IsConstant(Lit lit) const { return IsTrue(lit) || IsFalse(lit); }
 
-    inline bool IsTrue(Lit lit) {
-        return m_equivalenceManager->FindLit(lit) == LIT_TRUE;
-    }
-
-    inline bool IsFalse(Lit lit) {
-        return m_equivalenceManager->FindLit(lit) == LIT_FALSE;
-    }
-
-    inline bool IsConstant(Lit lit) {
-        return IsTrue(lit) || IsFalse(lit);
-    }
-
-    inline bool IsLatch(Lit lit) {
-        return m_circuitGraph->latchesSet.find(VarOf(lit)) != m_circuitGraph->latchesSet.end();
-    }
-
-    inline bool IsInput(Lit lit) {
-        return m_circuitGraph->inputsSet.find(VarOf(lit)) != m_circuitGraph->inputsSet.end();
-    }
-
-    inline bool IsAnd(Lit lit) {
-        return m_circuitGraph->andsSet.find(VarOf(lit)) != m_circuitGraph->andsSet.end();
-    }
+    bool IsInput(Lit lit) const { return m_circuitGraph->IsInput(RawVar(lit)); }
+    bool IsLatch(Lit lit) const { return m_circuitGraph->IsLatch(RawVar(lit)); }
+    bool IsAnd(Lit lit) const { return m_circuitGraph->IsAnd(RawVar(lit)); }
 
     inline std::shared_ptr<aiger> GetAiger() { return m_aiger; }
     inline std::shared_ptr<const aiger> GetAiger() const { return m_aiger; }
@@ -130,22 +110,23 @@ class Model {
     inline CircuitGraph *GetCircuitGraph() { return m_circuitGraph.get(); }
     inline const CircuitGraph *GetCircuitGraph() const { return m_circuitGraph.get(); }
 
-    inline int GetNumInputs() const { return m_circuitGraph->numInputs; }
-    inline int GetNumLatches() const { return m_circuitGraph->numLatches; }
+    int GetNumInputs() const { return static_cast<int>(m_cnf.inputs.size()); }
+    int GetNumLatches() const { return static_cast<int>(m_cnf.latches.size()); }
     inline Cube &GetInitialState() { return m_initialState; }
 
-    inline std::vector<Var> &GetModelInputs() { return m_circuitGraph->modelInputs; }
-    inline std::vector<Var> &GetModelLatches() { return m_circuitGraph->modelLatches; }
-    inline std::vector<Var> &GetModelGates() { return m_circuitGraph->modelGates; }
+    const std::vector<Var> &GetModelInputs() const { return m_cnf.inputs; }
+    const std::vector<Var> &GetModelLatches() const { return m_cnf.latches; }
+    const std::vector<Var> &GetModelGates() const { return m_cnf.gates; }
+    const std::vector<Var> &GetPropertyCOIInputs() const { return m_cnf.propertyInputs; }
 
     inline Lit GetBadRaw() const { return m_bad; }
     inline Lit GetBad() { return ToCNFLit(m_bad); }
     inline Lit GetProperty() { return ~ToCNFLit(m_bad); }
 
     int GetKLiveStep() { return m_kliveStep; }
-    int KLivenessIncrement();
+    int KLivenessIncrement(Var solverMax);
     Lit GetKLiveSignal(int k) { return m_kliveSignals[k]; }
-    std::vector<Clause> GetKLiveClauses(int k) { return m_kliveTransClauses[k]; }
+    const std::vector<Clause> &GetKLiveClauses(int k) const { return m_kliveTransClauses[k]; }
 
     inline PropKind GetPropKind() const { return m_propKind; }
 
@@ -187,8 +168,6 @@ class Model {
         return GetInnardslvl(VarOf(lit));
     }
 
-    std::vector<Var> &GetPropertyCOIInputs() { return m_circuitGraph->propertyCOIInputs; };
-
     std::vector<Var> GetCOIDomain(const Cube &c);
 
     const std::vector<std::vector<Var>> &GetDependencyVec() const { return m_dependencyVec; }
@@ -197,6 +176,9 @@ class Model {
         return m_equivalenceManager->GetEquivalenceMap();
     }
 
+    // Only export boundaries restore circuit IDs. Liveness checkers share CNF traces.
+    void RestoreCube(Cube &cube) const;
+    void RestoreTrace(std::vector<std::pair<Cube, Cube>> &trace) const;
     void RefineWitnessPropertyLit(WitnessBuilder &builder);
 
     Lit GetLatchResetLit(Var latch) const;
@@ -216,6 +198,10 @@ class Model {
 
   private:
     void InitializeFromAiger();
+    void BuildPreprocessingCNF();
+    void BuildCNF();
+    void BuildCNFMapping();
+    void ExtendCNFMapping(Var latch);
 
     void SetTsimReachedStateCubes(const std::vector<Cube> &cubes);
 
@@ -229,7 +215,7 @@ class Model {
 
     void CollectInitialState();
 
-    void CollectNextValueMapping();
+    void CollectNextValueMapping(const std::vector<Var> &latches);
 
     void CollectCNFClauses();
 
@@ -281,16 +267,15 @@ class Model {
 
     const EquivalenceWitness &GetEquivalenceWitness();
 
-    inline Lit ToCNFLit(Lit lit) const {
-        if (!IsConst(lit)) return lit;
-        return IsConstTrue(lit) ? MkLit(m_cnfTrueVar) : ~MkLit(m_cnfTrueVar);
+    // Constants, primed innards and unrolling variables have no circuit node.
+    Var RawVar(Lit lit) const {
+        const Var v = VarOf(lit);
+        return v < m_cnf.cnfToRaw.size() ? m_cnf.cnfToRaw[v] : VAR_UNDEF;
     }
 
+    Lit ToCNFLit(Lit lit) const;
+    Lit FromCNFLit(Lit lit) const;
     Clause ToCNFClause(const Clause &cls) const;
-
-    inline bool HasPrimeMap0(Var v) const {
-        return m_primeMaps[0].find(v) != m_primeMaps[0].end();
-    }
 
     inline void SetPrimeMap0(Var v, Lit prime_lit) {
         m_primeMaps[0][v] = prime_lit;
@@ -309,8 +294,15 @@ class Model {
     std::shared_ptr<aiger> m_aiger;
     std::shared_ptr<CircuitGraph> m_circuitGraph;
 
+    // CircuitGraph and the preprocessing proof keep their original variable IDs.
+    struct CNFMapping {
+        std::vector<Var> rawToCnf;
+        std::vector<Var> cnfToRaw{VAR_UNDEF};
+        std::vector<Var> inputs, latches, gates, propertyInputs;
+    };
+    CNFMapping m_cnf;
     Var m_cnfTrueVar{0};
-    Var m_maxId;
+    Var m_maxId{0}; // Includes variables allocated by unrolling.
     Cube m_initialState;
     Cube m_constraints;
     Lit m_bad;
@@ -329,7 +321,7 @@ class Model {
     std::shared_ptr<EquivalenceManager> m_equivalenceManager;
 
     std::unique_ptr<minicore::Solver> m_gateEqSolver;
-    bool m_hasResetGateInit{false};
+    ResetWitness m_resetWitness;
     std::unique_ptr<minicore::Solver> m_latchEqBaseSolver;
     std::unique_ptr<minicore::Solver> m_latchEqIndSolver;
 

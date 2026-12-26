@@ -28,6 +28,7 @@ class KissatSolver : public ISolver {
     bool Solve(const Cube &assumption) override;
     std::pair<Cube, Cube> GetAssignment(bool prime) override;
     bool Failed(Lit assumption) override;
+    Var MaxVar() const override { return m_maxId; }
     Var GetNewVar() override;
     void AddTempClause(const Cube &cls) override;
     void ReleaseTempClause() override;

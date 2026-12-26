@@ -118,8 +118,7 @@ Frame IC3::ShrinkInv(Frame inv) const {
     if (inv.empty()) return inv;
 
     Frame primed = inv;
-    for (Cube &cube : primed)
-        for (Lit &lit : cube) lit = m_model.EnsurePrimeK(lit, 1);
+    for (Cube &cube : primed) GetPrimed(cube);
 
     // Match InitializeStartSolver for safety and AddNewFrame for induction.
     // In FAIR, the forbidden state is the custom initial cube. In RLIVE,
@@ -272,20 +271,7 @@ Frame IC3::ShrinkInv(Frame inv) const {
 }
 
 void IC3::KLiveIncr() {
-    int k_step = m_model.KLivenessIncrement();
-    std::vector<Clause> k_clauses = m_model.GetKLiveClauses(k_step);
-    Lit k_signal = m_model.GetKLiveSignal(k_step);
-
-    // Extend persistent solvers for k-liveness.
-    for (const auto &slv : m_transSolvers) {
-        for (const auto &cls : k_clauses) slv->AddClause(cls);
-    }
-    if (m_initSolver) {
-        for (const auto &cls : k_clauses) m_initSolver->AddClause(cls);
-    }
-    if (m_liftSolver) {
-        for (const auto &cls : k_clauses) m_liftSolver->AddClause(cls);
-    }
+    Lit k_signal = ExtendKLive(m_model, m_transSolvers, m_liftSolver, m_initSolver);
 
     // Initialize the new k-liveness latch.
     if (m_initialState) m_initialState->latches.emplace_back(~k_signal);

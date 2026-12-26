@@ -126,7 +126,8 @@ bool FCAR::Check() {
                 task.isLocated = false;
 
                 if (task.frameLevel == (m_searchFromInitSucc ? 0 : -1)) {
-                    if (!m_searchFromInitSucc) {
+                    // A derived gate can contradict the initial latches without a literal conflict.
+                    if (!m_searchFromInitSucc && !m_settings.internalSignals) {
                         m_lastState = task.state;
                         return false;
                     } else if (CheckInit(task.state)) {
@@ -927,29 +928,21 @@ bool FCAR::CheckInit(std::shared_ptr<State> s) {
     LOG_L(m_log, 3, "State Detail: ", CubeToStr(s->latches));
     Cube assumption(s->latches);
     OrderAssumption(assumption);
-    if (m_searchFromInitSucc) {
-        GetPrimed(assumption);
-        m_transSolvers[0]->SetTempDomainCOI(assumption);
-    } else {
-        m_transSolvers[0]->SetTempDomain(assumption);
-    }
+    if (m_searchFromInitSucc) GetPrimed(assumption);
+    m_transSolvers[0]->SetTempDomainCOI(assumption);
     bool result = IsReachable(0, assumption, "SAT_R_Init");
     if (result) {
         // Solver return SAT
         LOG_L(m_log, 2, "Result >>> SAT <<<");
-        auto p = m_transSolvers[0]->GetAssignment(false);
-
         if (m_searchFromInitSucc) {
+            auto p = m_transSolvers[0]->GetAssignment(false);
             m_initialState->inputs = p.first;
             m_initialState->latches = p.second;
             m_initialState->preState = s;
+            m_lastState = m_initialState;
         } else {
-            s->latches = p.second;
-            m_initialState->preState = s->preState;
-            m_initialState->inputs = s->inputs;
-            m_initialState->latches = s->latches;
+            m_lastState = s;
         }
-        m_lastState = m_initialState;
         return true;
     } else {
         // Solver return UNSAT, get uc, refine frame 0
@@ -1107,10 +1100,12 @@ void FCAR::BuildCEXTrace() {
         // The first cube may omit free initial latches through generalization.
         if (i == 0) m_cexTrace.front().second = slv->GetAssignment(false).second;
         auto p = slv->GetAssignment(true);
-        bool included = includes(p.second.begin(), p.second.end(),
-                                 m_cexTrace[i + 1].second.begin(),
-                                 m_cexTrace[i + 1].second.end());
-        assert(included);
+#ifndef NDEBUG
+        // Newly appended latches can follow innards in ID order but precede them here.
+        LitSet actual;
+        actual.NewSet(p.second);
+        assert(SubsumeSet(m_cexTrace[i + 1].second, actual));
+#endif
         // Retain the input completion used to compute these successor latches.
         m_cexTrace[i].first = std::move(p.first);
         m_cexTrace[i + 1].second = std::move(p.second);
@@ -1142,15 +1137,7 @@ FrameList FCAR::GetInv() {
 
 
 void FCAR::KLiveIncr() {
-    int k_step = m_model.KLivenessIncrement();
-    std::vector<Clause> k_clauses = m_model.GetKLiveClauses(k_step);
-    Lit k_signal = m_model.GetKLiveSignal(k_step);
-
-    // add trans
-    for (auto slv : m_transSolvers) {
-        for (auto cls : k_clauses) slv->AddClause(cls);
-    }
-    for (auto cls : k_clauses) m_liftSolver->AddClause(cls);
+    Lit k_signal = ExtendKLive(m_model, m_transSolvers, m_liftSolver);
 
     // add init
     if (m_initialState) m_initialState->latches.emplace_back(~k_signal);

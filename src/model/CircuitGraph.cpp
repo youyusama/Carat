@@ -19,10 +19,8 @@ CircuitGraph::CircuitGraph(const std::shared_ptr<aiger> aig) {
     numFairness = aig->num_fairness;
 
     // I L O A B C J F
-    Var i = 1;
-    for (int j = 0; j < aig->num_inputs; j++, i++) {
+    for (Var i = 1; i <= numInputs; ++i) {
         inputs.emplace_back(i);
-        inputsSet.emplace(i);
     }
     for (int i = 0; i < aig->num_latches; i++) {
         Lit l_lit = FromAigerLit(aig->latches[i].lit);
@@ -31,7 +29,6 @@ CircuitGraph::CircuitGraph(const std::shared_ptr<aiger> aig) {
         Lit reset = FromAigerLit(aig->latches[i].reset);
 
         latches.emplace_back(l);
-        latchesSet.emplace(l);
         latchNextMap[l] = next;
         latchResetMap[l] = reset;
     }
@@ -41,7 +38,6 @@ CircuitGraph::CircuitGraph(const std::shared_ptr<aiger> aig) {
     for (int i = 0; i < aig->num_ands; i++) {
         Var lhs = VarOf(FromAigerLit(aig->ands[i].lhs));
         ands.emplace_back(lhs);
-        andsSet.emplace(lhs);
     }
     for (int i = 0; i < aig->num_bad; i++) {
         bad.emplace_back(FromAigerLit(aig->bad[i].lit));
@@ -113,16 +109,12 @@ void CircuitGraph::CollectPropertyCOIInputs() {
     for (int i = static_cast<int>(modelGates.size()) - 1; i >= 0; i--) {
         Var g = modelGates[i];
         if (coi_ids.find(g) != coi_ids.end()) {
-            for (Lit fanin : gatesMap[g].fanins)
+            for (Lit fanin : gatesMap.at(g).fanins)
                 coi_ids.emplace(VarOf(fanin));
         }
     }
-    for (Var id : coi_ids) {
-        if (inputsSet.find(id) != inputsSet.end()) {
-            propertyCOIInputs.emplace_back(id);
-        }
-    }
-    std::sort(propertyCOIInputs.begin(), propertyCOIInputs.end());
+    for (Var id : modelInputs)
+        if (coi_ids.count(id)) propertyCOIInputs.emplace_back(id);
 }
 
 
@@ -130,55 +122,26 @@ void CircuitGraph::COIRefine() {
     std::unordered_set<Var> coi_ids;
     std::vector<Var> todo_stack;
 
-    for (Lit id : constraints) {
-        coi_ids.emplace(VarOf(id));
-        todo_stack.emplace_back(VarOf(id));
-    }
-    for (Lit id : bad) {
-        coi_ids.emplace(VarOf(id));
-        todo_stack.emplace_back(VarOf(id));
-    }
-    for (Lit id : fairness) {
-        coi_ids.emplace(VarOf(id));
-        todo_stack.emplace_back(VarOf(id));
-    }
-    for (const auto &j : justice) {
-        for (Lit id : j) {
-            coi_ids.emplace(VarOf(id));
-            todo_stack.emplace_back(VarOf(id));
-        }
-    }
+    auto visit = [&](Lit lit) {
+        const Var id = VarOf(lit);
+        if (coi_ids.insert(id).second) todo_stack.push_back(id);
+    };
+    for (Lit lit : constraints) visit(lit);
+    for (Lit lit : bad) visit(lit);
+    for (Lit lit : fairness) visit(lit);
+    for (const auto &j : justice)
+        for (Lit lit : j) visit(lit);
 
     while (!todo_stack.empty()) {
         Var id = todo_stack.back();
         todo_stack.pop_back();
 
-        // is gate
-        if (andsSet.find(id) != andsSet.end()) {
-            assert(gatesMap.find(id) != gatesMap.end());
-            auto &gate = gatesMap[id];
-            for (Lit fanin : gate.fanins) {
-                Var fanin_var = VarOf(fanin);
-                if (coi_ids.find(fanin_var) == coi_ids.end()) {
-                    coi_ids.emplace(fanin_var);
-                    todo_stack.emplace_back(fanin_var);
-                }
-            }
-        }
-        // is latch
-        else if (latchesSet.find(id) != latchesSet.end()) {
-            Lit next = latchNextMap[id];
-            Var next_var = VarOf(next);
-            if (coi_ids.find(next_var) == coi_ids.end()) {
-                coi_ids.emplace(next_var);
-                todo_stack.emplace_back(next_var);
-            }
-            Lit reset = latchResetMap[id];
-            Var reset_var = VarOf(reset);
-            if (!IsConst(reset) && reset != MkLit(id) && coi_ids.find(reset_var) == coi_ids.end()) {
-                coi_ids.emplace(reset_var);
-                todo_stack.emplace_back(reset_var);
-            }
+        if (auto gate = gatesMap.find(id); gate != gatesMap.end()) {
+            for (Lit fanin : gate->second.fanins) visit(fanin);
+        } else if (auto latch = latchNextMap.find(id); latch != latchNextMap.end()) {
+            visit(latch->second);
+            const Lit reset = latchResetMap.at(id);
+            if (!IsConst(reset)) visit(reset);
         }
     }
 
@@ -213,25 +176,20 @@ void CircuitGraph::COIRefine() {
 }
 
 
-Var CircuitGraph::NewModelVar() {
-    Var id = ++numVar;
-    return id;
-}
-
 Var CircuitGraph::NewInputVar() {
-    Var id = NewModelVar();
+    const Var id = ++numVar;
     inputs.emplace_back(id);
-    inputsSet.emplace(id);
     modelInputs.emplace_back(id);
     numInputs++;
     return id;
 }
 
 Var CircuitGraph::NewLatchVar() {
-    Var id = NewModelVar();
+    const Var id = ++numVar;
     latches.emplace_back(id);
-    latchesSet.emplace(id);
     modelLatches.emplace_back(id);
+    // Register the latch even before the caller wires its next-state function.
+    latchNextMap.try_emplace(id);
     numLatches++;
     return id;
 }
@@ -242,9 +200,8 @@ void CircuitGraph::SetLatchResetNext(Var latch, Lit reset, Lit next) {
 }
 
 Var CircuitGraph::NewAndGate(Lit a, Lit b) {
-    Var id = NewModelVar();
+    const Var id = ++numVar;
     ands.emplace_back(id);
-    andsSet.emplace(id);
     modelGates.emplace_back(id);
     gatesMap[id] = CircuitGate(CircuitGate::GateType::AND, id, {a, b});
     numAnds++;

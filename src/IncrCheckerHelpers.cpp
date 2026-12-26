@@ -1,7 +1,25 @@
 #include "IncrCheckerHelpers.h"
+#include "SATSolver.h"
 #include <unordered_map>
 
 namespace car {
+
+Lit ExtendKLive(Model &model, const std::vector<std::shared_ptr<SATSolver>> &frames,
+                const std::shared_ptr<SATSolver> &lift, const std::shared_ptr<SATSolver> &init) {
+    // Shared KLive IDs must be above every solver's private variables.
+    auto solvers = frames;
+    if (lift) solvers.push_back(lift);
+    if (init) solvers.push_back(init);
+    Var solverMax = 0;
+    for (const auto &solver : solvers)
+        solverMax = std::max(solverMax, solver->MaxVar());
+
+    const int step = model.KLivenessIncrement(solverMax);
+    const auto &clauses = model.GetKLiveClauses(step);
+    for (const auto &solver : solvers)
+        for (const auto &clause : clauses) solver->AddClause(clause);
+    return model.GetKLiveSignal(step);
+}
 
 Branching::Branching(int type) {
     m_branchingType = type;

@@ -24,6 +24,7 @@ class MinicoreSolver : public ISolver, public minicore::Solver {
     std::pair<Cube, Cube> GetAssignment(bool prime) override;
     bool Failed(Lit assumption) override;
     bool MLQP(int strategy) override;
+    Var MaxVar() const override { return m_maxId; }
     inline Var GetNewVar() override {
         return ++m_maxId;
     }

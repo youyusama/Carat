@@ -17,6 +17,7 @@ class CadicalSolver : public ISolver, public CaDiCaL::Solver {
     bool Solve(const Cube &assumption) override;
     std::pair<Cube, Cube> GetAssignment(bool prime) override;
     bool Failed(Lit assumption) override;
+    Var MaxVar() const override { return m_maxId; }
     inline Var GetNewVar() override {
         return ++m_maxId;
     }

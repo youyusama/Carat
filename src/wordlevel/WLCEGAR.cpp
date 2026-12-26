@@ -89,7 +89,7 @@ WLTrace WLCEGAR::RecoverChoices(const std::vector<std::pair<Cube, Cube>> &trace)
     const auto &context = *m_abstractionContext;
     const auto &bitblastIR = context.resize ? context.resize->IR() : context.build.IR();
     auto choices = RecoverWLCheckerChoices(bitblastIR, *context.model->GetAiger(),
-                                           context.model->GetEquivalenceMap(), context.model->TrueId(),
+                                           context.model->GetEquivalenceMap(),
                                            context.layout, trace, m_settings.wlValidateAigTrace);
     if (context.resize) choices = context.resize->RestoreTrace(choices);
     return choices;
@@ -154,6 +154,7 @@ CheckResult WLCEGAR::Run() {
             stage = "simulation/analysis";
             auto trace = m_abstractionContext->checker->GetCexTrace();
             const auto simulationStart = Clock::now();
+            m_abstractionContext->model->RestoreTrace(trace);
             auto choices = RecoverChoices(trace);
             const auto length = choices.steps.size();
             auto analysis = m_abstraction.AnalyzeCounterexample(

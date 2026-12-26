@@ -17,6 +17,8 @@ class ISolver {
     virtual bool MLQP(int strategy) {
         return false;
     }
+    // Upper bound on allocated and reserved IDs, including private auxiliaries.
+    virtual Var MaxVar() const = 0;
     virtual Var GetNewVar() = 0;
     virtual void AddTempClause(const Cube &cls) = 0;
     virtual void ReleaseTempClause() = 0;

@@ -62,7 +62,7 @@ std::unique_ptr<BaseAlg> L2S::CreateSafetyChecker() {
 }
 
 void L2S::Translate() {
-    std::vector<Var> loopLatches = m_model.GetModelLatches();
+    const auto loopLatches = m_model.GetCircuitGraph()->modelLatches;
 
     // save = input
     m_save = m_model.NewInputVar();
