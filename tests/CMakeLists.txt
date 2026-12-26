@@ -118,6 +118,8 @@ carat_test(integration test_resize_restore 120 test_resize_restore
 # that the existing Python assertions stay active, including in Release builds.
 set(python python3 -E -B)
 set(bin "$<TARGET_FILE:carat>")
+carat_test(integration test_bitblast 120 ${python}
+    "${CMAKE_CURRENT_SOURCE_DIR}/wordlevel/test_bitblast.py" ${bin})
 carat_test(integration test_ic3_invariant 180 ${python}
     "${CMAKE_CURRENT_SOURCE_DIR}/test_ic3_invariant.py" ${bin} "$<TARGET_FILE:test_ic3_invariant>")
 carat_test(integration test_package_resize 300 ${python}

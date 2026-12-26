@@ -1,0 +1,115 @@
+diff --git a/src/boolector.c b/src/boolector.c
+index 476827dc..0ed92ad7 100644
+--- a/src/boolector.c
++++ b/src/boolector.c
+@@ -5059,6 +5059,32 @@ boolector_aig_visit (BoolectorAIGMgr *mgr,
+   //#endif
+ }
+
++static uint32_t
++aig_literal (int32_t id)
++{
++  return id < 0 ? ((uint32_t) -id << 1) | 1u : (uint32_t) id << 1;
++}
++
++bool
++boolector_aig_get_children (BoolectorAIGMgr *mgr,
++                            uint32_t lit,
++                            uint32_t *left,
++                            uint32_t *right)
++{
++  BTOR_ABORT_ARG_NULL (mgr);
++  BTOR_ABORT_ARG_NULL (left);
++  BTOR_ABORT_ARG_NULL (right);
++  if (lit <= 1) return false;
++  BtorAIGMgr *amgr = btor_aigvec_get_aig_mgr (mgr->avmgr);
++  BTOR_ABORT ((lit >> 1) >= BTOR_COUNT_STACK (amgr->id2aig), "invalid AIG literal");
++  BtorAIG *aig = btor_aig_get_by_id (amgr, lit >> 1);
++  BTOR_ABORT_ARG_NULL (aig);
++  if (!btor_aig_is_and (aig)) return false;
++  *left  = aig_literal (aig->children[0]);
++  *right = aig_literal (aig->children[1]);
++  return true;
++}
++
+ uint64_t *
+ boolector_aig_get_bits (BoolectorAIGMgr *mgr, BoolectorNode *node)
+ {
+@@ -5097,7 +5123,7 @@ boolector_aig_get_bits (BoolectorAIGMgr *mgr, BoolectorNode *node)
+     else
+     {
+       id      = btor_aig_get_id (av->aigs[i]);
+-      bits[i] = id < 0 ? (-id << 1) + 1 : id << 1;
++      bits[i] = aig_literal (id);
+     }
+   }
+   btor_aigvec_release_delete (mgr->avmgr, av);
+diff --git a/src/boolector.h b/src/boolector.h
+index 40306f36..e1808c65 100644
+--- a/src/boolector.h
++++ b/src/boolector.h
+@@ -2548,6 +2548,13 @@ void boolector_aig_visit (BoolectorAIGMgr *mgr,
+
+ uint64_t *boolector_aig_get_bits (BoolectorAIGMgr *mgr, BoolectorNode *node);
+
++/* For a live AIG literal from this manager, return the signed fanins of
++ * its regular AND node in AIGER encoding.  Leaves return false. */
++bool boolector_aig_get_children (BoolectorAIGMgr *mgr,
++                                 uint32_t lit,
++                                 uint32_t *left,
++                                 uint32_t *right);
++
+ const char *boolector_aig_get_symbol (BoolectorAIGMgr *mgr, uint64_t aig);
+
+ void boolector_aig_free_bits (BoolectorAIGMgr *mgr,
+diff --git a/src/btorrwcache.c b/src/btorrwcache.c
+index 4b3831a6..2077849e 100644
+--- a/src/btorrwcache.c
++++ b/src/btorrwcache.c
+@@ -34,7 +34,9 @@ hash_rw_cache_tuple (const BtorRwCacheTuple *t)
+   hash += hash_primes[1] * (uint32_t) t->n[0];
+   hash += hash_primes[2] * (uint32_t) t->n[1];
+   hash += hash_primes[3] * (uint32_t) t->n[2];
+-  return hash;
++  /* The table uses the low bits of the hash. Mix in the high bits for
++   * tuples whose node IDs have a common stride. */
++  return hash ^ (hash >> 16);
+ }
+
+ static bool
+@@ -194,16 +196,13 @@ btor_rw_cache_gc (BtorRwCache *rwc)
+   BtorRwCacheTuple *t;
+   BtorNodeKind kind;
+
+-  Btor *btor            = rwc->btor;
+-  BtorPtrHashTable *old = rwc->cache;
+-
+-  rwc->cache = btor_hashptr_table_new (btor->mm, old->hash, old->cmp);
++  Btor *btor = rwc->btor;
+
+   /* We remove all cache entries that store invalid children node ids. An
+    * invalid node is either a node that does not exist anymore (deallocated) or
+    * if the node id belongs to a proxy node. Proxy nodes are never used to
+    * query the cache and are therefore useless cache entries. */
+-  btor_iter_hashptr_init (&it, old);
++  btor_iter_hashptr_init (&it, rwc->cache);
+   while (btor_iter_hashptr_has_next (&it))
+   {
+     t = btor_iter_hashptr_next (&it);
+@@ -227,13 +226,11 @@ btor_rw_cache_gc (BtorRwCache *rwc)
+
+     if (remove)
+     {
++      /* next() has already advanced to the following bucket. Keep the
++       * live entries in place instead of rebuilding the entire table. */
++      btor_hashptr_table_remove (rwc->cache, t, 0, 0);
+       BTOR_DELETE (btor->mm, t);
+       rwc->num_remove++;
+     }
+-    else
+-    {
+-      btor_hashptr_table_add (rwc->cache, t);
+-    }
+   }
+-  btor_hashptr_table_delete (old);
+ }

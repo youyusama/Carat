@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <stdexcept>
+#include <utility>
 
 namespace car {
 namespace {
@@ -36,6 +37,11 @@ Btor2IR Btor2Frontend::Parse(const std::string &path) {
     fclose(file);
 
     Btor2IR result;
+    // IDs may be sparse, so reserve by the number of actual declarations.
+    auto counter = btor2parser_iter_init(parser);
+    size_t count = 0;
+    while (btor2parser_iter_next(&counter)) ++count;
+    result.ReserveNodes(count);
     Btor2LineIterator iterator = btor2parser_iter_init(parser);
     Btor2Line *line;
     while ((line = btor2parser_iter_next(&iterator))) {
@@ -66,7 +72,7 @@ Btor2IR Btor2Frontend::Parse(const std::string &path) {
         }
         if (line->constant) node.constant = line->constant;
         if (line->symbol) node.symbol = line->symbol;
-        result.AddNode(node);
+        result.AddNode(std::move(node));
     }
 
     btor2parser_delete(parser);

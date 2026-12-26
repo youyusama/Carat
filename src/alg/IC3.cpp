@@ -76,6 +76,9 @@ void IC3::BuildCEXTrace() {
         bool sat = slv->Solve(assumptions);
         assert(sat);
 
+        // The first cube may omit free latches. Keep the initial values
+        // from the same SAT model that supplies the first successor.
+        if (i == 0) m_cexTrace.front().second = slv->GetAssignment(false).second;
         auto assignment = slv->GetAssignment(true);
         m_cexTrace[i].first = assignment.first;
         LitSet next_state;

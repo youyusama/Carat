@@ -37,9 +37,9 @@ struct WordLayout {
 class Bitblastor {
   public:
     struct AigGate {
-        uint64_t node{0};
-        uint64_t child0{0};
-        uint64_t child1{0};
+        uint32_t node{0};
+        uint32_t child0{0};
+        uint32_t child1{0};
     };
 
     using LeafResolver =

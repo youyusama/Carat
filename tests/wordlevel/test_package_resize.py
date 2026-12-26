@@ -5,11 +5,13 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 from cli_checks import MODES, bounded, run
 
 
 ROOT = Path(__file__).resolve().parent / "package_resize"
+BTORSIM = Path(__file__).resolve().parents[2] / "deps/btor2tools/build/bin/btorsim"
 
 # Earliest bad depth (None = safe), then selected port widths after resizing.
 # The first four cases used to produce incorrect Safe answers with resizing on.
@@ -83,9 +85,23 @@ def check_ic3(binary, path, depth, *flags):
             assert int(match[1]) == 1, (path, flags, output)
 
 
+def check_ic3_initial_witness(binary, *flags):
+    # IC3 may leave bits of p unspecified. The first transition copies p
+    # into q, so the witness must use the same initial choices as that step.
+    model = ROOT / "extra" / "mixed-class.btor2"
+    with tempfile.TemporaryDirectory() as folder:
+        run(binary, model, "Unsafe", "-a", "ic3", "-w", folder, *flags)
+        witness = Path(folder) / (model.name + ".cexb")
+        subprocess.run([BTORSIM, "-c", model, witness], check=True, timeout=30)
+
+
 def main(binary, probe):
     resize = ([], ["--wl-no-package-resize"])
     checks = 0
+    for coi, flags in product(([], ["--wl-no-coi"]), resize):
+        check_ic3_initial_witness(binary, *coi, *flags)
+        checks += 1
+
     for folder, cases in (("cases", CASES), ("extra", EXTRA)):
         for name, (depth, widths) in cases.items():
             path = ROOT / folder / (name + ".btor2")

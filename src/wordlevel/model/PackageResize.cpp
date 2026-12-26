@@ -5,9 +5,9 @@
 #include <array>
 #include <cassert>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <map>
-#include <set>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -155,6 +155,7 @@ std::vector<bool> ConstantBits(const Btor2IR &ir,
 Btor2IR NormalizeForPackageAnalysis(const Btor2IR &input) {
     Btor2IR output;
     output.CopySortsFrom(input);
+    output.ReserveNodes(input.Nodes().size());
     for (const Btor2IRNode &node : input.Nodes()) {
         Btor2IRNode copy = node;
         const uint32_t operands = DataOperandCount(node.tag);
@@ -183,7 +184,7 @@ Btor2IR NormalizeForPackageAnalysis(const Btor2IR &input) {
             }
             copy.args[i] = argumentId;
         }
-        output.AddNode(copy);
+        output.AddNode(std::move(copy));
     }
     output.SetHasArrays(false);
     // All later package passes may assume an array-free IR with positive data
@@ -202,75 +203,66 @@ class SegmentAnalyzer {
     static constexpr size_t kInvalidMember =
         std::numeric_limits<size_t>::max();
 
+    struct ConcatPart {
+        int64_t id;
+        uint32_t offset;
+    };
+
     explicit SegmentAnalyzer(const Btor2IR &ir) : m_ir(ir) {
-        for (const Btor2IRNode &node : m_ir.Nodes()) {
-            if (!node.sortId || !IsValueNode(node.tag)) continue;
-            const Btor2IRSort &sort = m_ir.Sort(node.sortId);
-            RegisterNode(node.id, sort.width);
+        m_segments.reserve(ir.Nodes().size());
+        m_classes.reserve(ir.Nodes().size());
+        m_memberRecords.reserve(ir.Nodes().size());
+        // Concatenation is just wiring. Materializing every prefix of a
+        // long chain would create quadratically many segments and pieces.
+        for (const auto &node : ir.Nodes()) {
+            if (node.tag == BTOR2_TAG_concat) continue;
+            for (uint32_t i = 0; i < DataOperandCount(node.tag); ++i) {
+                const auto &arg = ir.Node(node.args[i]);
+                if (arg.tag == BTOR2_TAG_concat) m_concats.try_emplace(arg.id);
+            }
         }
+    }
+
+    bool NeedsSegments(const Btor2IRNode &node) const {
+        return node.sortId && IsValueNode(node.tag) &&
+               (node.tag != BTOR2_TAG_concat || m_concats.count(node.id));
+    }
+
+    const std::vector<ConcatPart> &ConcatParts(int64_t id) const {
+        return m_concats.at(id);
     }
 
     void Run() {
         // Btor2IR preserves the source/generator topological insertion order.
         for (const Btor2IRNode &node : m_ir.Nodes()) {
-            if (node.sortId && IsValueNode(node.tag))
-                ProcessNode(node);
+            if (!NeedsSegments(node)) continue;
+            if (node.tag != BTOR2_TAG_slice && node.tag != BTOR2_TAG_concat)
+                RegisterNode(node.id, m_ir.Sort(node.sortId).width);
+            ProcessNode(node);
         }
 
         // Sequential boundaries use exactly the same segmentation and package encoding.
         for (const Btor2IRNode &node : m_ir.Nodes()) {
             if (node.tag != BTOR2_TAG_init && node.tag != BTOR2_TAG_next)
                 continue;
-            MakeCompatible({node.args[0], node.args[1]});
-            UnionNodes({node.args[0], node.args[1]});
+            UnionNodes(node.args[0], node.args[1]);
             if (node.tag == BTOR2_TAG_next)
                 m_next[node.args[0]] = node.args[1];
             else
                 m_init[node.args[0]] = node.args[1];
         }
 
-        // Freeze the union-find classes into the member vectors consumed by
-        // package sizing; no class operation occurs after this point.
+        // Freeze the class IDs and count variables for package sizing.
         FinalizeClasses();
     }
 
-    std::vector<SegmentView> Ranges(int64_t id) const {
-        std::vector<SegmentView> result;
-        auto found = m_segments.find(id);
-        if (found == m_segments.end())
-            throw std::runtime_error("missing word-level segmentation");
-        const auto &segments = found->second;
-        for (const auto &[lo, segment] : segments) {
-            (void)lo;
-            SegmentView canonical = segment;
-            canonical.classId = FindClass(canonical.classId);
-            result.push_back(canonical);
-        }
-        return result;
-    }
-
-    SegmentView SegmentAt(int64_t id, uint32_t bit) const {
-        auto found = m_segments.find(id);
-        if (found == m_segments.end())
-            throw std::runtime_error("missing word-level segment lookup");
-        const auto &segments = found->second;
-        auto it = segments.upper_bound(bit);
-        if (it == segments.begin())
-            throw std::runtime_error("invalid segment lookup");
-        --it;
-        if (bit >= it->second.hi)
-            throw std::runtime_error("invalid segment boundary lookup");
-        SegmentView canonical = it->second;
-        canonical.classId = FindClass(canonical.classId);
-        return canonical;
+    const std::map<uint32_t, SegmentView> &Ranges(int64_t id) const {
+        return m_segments.at(id);
     }
 
     struct Member {
         int64_t nodeId{0};
         uint32_t lo{0};
-        bool operator<(const Member &other) const {
-            return std::tie(nodeId, lo) < std::tie(other.nodeId, other.lo);
-        }
     };
 
     struct Class {
@@ -281,12 +273,12 @@ class SegmentAnalyzer {
         uint32_t width{0};
         size_t memberHead{kInvalidMember};
         size_t memberTail{kInvalidMember};
-        std::vector<Member> members;
+        size_t variables{0};
     };
 
     const std::vector<Class> &Classes() const { return m_classes; }
     bool IsFixedWidth(const SegmentView &segment) const {
-        return m_classes.at(FindClass(segment.classId)).fixedWidth;
+        return m_classes.at(segment.classId).fixedWidth;
     }
     const std::vector<std::pair<int64_t, int64_t>> &Comparisons() const {
         return m_comparisons;
@@ -333,11 +325,6 @@ class SegmentAnalyzer {
         return cls.parent;
     }
 
-    size_t FindClass(size_t id) const {
-        while (m_classes.at(id).parent != id) id = m_classes.at(id).parent;
-        return id;
-    }
-
     void RegisterNode(int64_t id, uint32_t width) {
         const size_t classId = NewClass(width);
         AppendMember(classId, NewMember({id, 0}));
@@ -361,14 +348,13 @@ class SegmentAnalyzer {
         case BTOR2_TAG_state: return;
         case BTOR2_TAG_eq:
         case BTOR2_TAG_neq:
-            MakeCompatible({node.args[0], node.args[1]});
-            UnionNodes({node.args[0], node.args[1]});
+            UnionNodes(node.args[0], node.args[1]);
             m_comparisons.emplace_back(node.args[0], node.args[1]);
             return;
         case BTOR2_TAG_ite:
             MarkFixedWidth(node.args[0]);
-            MakeCompatible({id, node.args[1], node.args[2]});
-            UnionNodes({id, node.args[1], node.args[2]});
+            UnionNodes(id, node.args[1]);
+            UnionNodes(id, node.args[2]);
             return;
         case BTOR2_TAG_slice: ProcessSlice(node); return;
         case BTOR2_TAG_concat: ProcessConcat(node); return;
@@ -386,8 +372,7 @@ class SegmentAnalyzer {
         if (IsUnsignedOrder(node.tag) &&
             (IsConstant(m_ir.Node(node.args[0]).tag) ||
              IsConstant(m_ir.Node(node.args[1]).tag))) {
-            MakeCompatible({node.args[0], node.args[1]});
-            UnionNodes({node.args[0], node.args[1]});
+            UnionNodes(node.args[0], node.args[1]);
             m_comparisons.emplace_back(node.args[0], node.args[1]);
             return;
         }
@@ -406,144 +391,80 @@ class SegmentAnalyzer {
         return m_ir.Sort(m_ir.Node(id).sortId).width;
     }
 
+    // Slices and concatenations are aliases. Attach their segments directly
+    // to the source classes so subsequent splits propagate to every view.
+    void AppendAlias(int64_t id, uint32_t lo, size_t source) {
+        const size_t root = FindClass(source);
+        auto &segments = m_segments.at(id);
+        segments.emplace_hint(segments.end(), lo,
+                              SegmentView{lo, lo + m_classes[root].width, root});
+        AppendMember(root, NewMember({id, lo}));
+    }
+
     void ProcessSlice(const Btor2IRNode &node) {
         const int64_t source = node.args[0];
-        const uint32_t upper = static_cast<uint32_t>(node.args[1]);
+        const uint32_t end = static_cast<uint32_t>(node.args[1]) + 1;
         const uint32_t lower = static_cast<uint32_t>(node.args[2]);
         Split(source, lower);
-        Split(source, upper + 1);
-        // Map source boundaries and fixed-width intervals into the slice.
-        for (const SegmentView &range : Ranges(source)) {
-            const uint32_t begin = std::max(range.lo, lower);
-            const uint32_t end = std::min(range.hi, upper + 1);
-            if (begin >= end) continue;
-            Split(node.id, begin - lower);
-            Split(node.id, end - lower);
-            if (IsFixedWidth(range))
-                MarkFixedWidthRange(node.id, begin - lower, end - lower);
-        }
-        for (const SegmentView &result : Ranges(node.id)) {
-            const SegmentView sourceRange =
-                SegmentAt(source, lower + result.lo);
-            MergeClasses(result.classId, sourceRange.classId);
-        }
+        Split(source, end);
+        m_segments.try_emplace(node.id);
+        const auto &ranges = Ranges(source);
+        for (auto it = ranges.find(lower); it != ranges.end() && it->first < end; ++it)
+            AppendAlias(node.id, it->first - lower, it->second.classId);
     }
 
     void ProcessConcat(const Btor2IRNode &node) {
-        const int64_t high = node.args[0];
-        const int64_t low = node.args[1];
-        const uint32_t lowWidth = Width(low);
-        Split(node.id, lowWidth);
-        auto mapOperand = [&](int64_t operand, uint32_t offset) {
-            for (const SegmentView &range : Ranges(operand)) {
-                Split(node.id, offset + range.lo);
-                Split(node.id, offset + range.hi);
-                if (IsFixedWidth(range))
-                    MarkFixedWidthRange(
-                        node.id, offset + range.lo, offset + range.hi);
+        m_segments.try_emplace(node.id);
+        auto &parts = m_concats.at(node.id);
+        std::vector<int64_t> stack{node.id};
+        uint32_t offset = 0;
+        while (!stack.empty()) {
+            const auto &part = m_ir.Node(stack.back());
+            stack.pop_back();
+            if (part.tag == BTOR2_TAG_concat) {
+                stack.push_back(part.args[0]);
+                stack.push_back(part.args[1]); // low operand first
+                continue;
             }
-        };
-        mapOperand(low, 0);
-        mapOperand(high, lowWidth);
-
-        for (const SegmentView &result : Ranges(node.id)) {
-            const SegmentView source = result.lo < lowWidth
-                                           ? SegmentAt(low, result.lo)
-                                           : SegmentAt(high, result.lo - lowWidth);
-            MergeClasses(result.classId, source.classId);
+            parts.push_back({part.id, offset});
+            for (const auto &[lo, segment] : Ranges(part.id))
+                AppendAlias(node.id, offset + lo, segment.classId);
+            offset += m_ir.Sort(part.sortId).width;
         }
     }
 
-    void MakeCompatible(const std::vector<int64_t> &nodes) {
-        if (nodes.empty()) return;
-        const uint32_t width = Width(nodes.front());
-        for (int64_t id : nodes) {
-            if (Width(id) != width)
-                throw std::runtime_error("incompatible package widths");
+    void UnionNodes(int64_t lhs, int64_t rhs) {
+        if (lhs == rhs) return;
+        const auto &left = Ranges(lhs);
+        const auto &right = Ranges(rhs);
+        auto a = left.begin();
+        auto b = right.begin();
+        // Align and merge each common prefix immediately. Later cuts (even
+        // via overlapping slices) then split both sides of that prefix.
+        // Split keeps the low map entry in place, preserving both iterators.
+        while (a != left.end() && b != right.end()) {
+            if (a->second.hi > b->second.hi) Split(lhs, b->second.hi);
+            else if (b->second.hi > a->second.hi) Split(rhs, a->second.hi);
+            MergeClasses(a->second.classId, b->second.classId);
+            ++a;
+            ++b;
         }
-        // Propagate fixed-width ranges and ordinary cuts to a fixed point.
-        while (true) {
-            std::set<uint32_t> cuts;
-            std::vector<std::pair<uint32_t, uint32_t>> fixedWidth;
-            for (int64_t id : nodes) {
-                for (const SegmentView &range : Ranges(id)) {
-                    if (range.lo) cuts.insert(range.lo);
-                    if (range.hi < width) cuts.insert(range.hi);
-                    if (IsFixedWidth(range))
-                        fixedWidth.emplace_back(range.lo, range.hi);
-                }
-            }
-            bool changed = false;
-            for (int64_t id : nodes) {
-                for (const auto &[lo, hi] : fixedWidth)
-                    changed = MarkFixedWidthRange(id, lo, hi) || changed;
-                for (uint32_t cut : cuts) changed = Split(id, cut) || changed;
-            }
-            if (!changed) return;
-        }
-    }
-
-    void UnionNodes(const std::vector<int64_t> &nodes) {
-        if (nodes.size() < 2) return;
-        const std::vector<SegmentView> base = Ranges(nodes.front());
-        for (size_t index = 1; index < nodes.size(); ++index) {
-            const std::vector<SegmentView> other = Ranges(nodes[index]);
-            if (base.size() != other.size())
-                throw std::runtime_error("segment union requires compatible nodes");
-            for (size_t segment = 0; segment < base.size(); ++segment) {
-                if (base[segment].lo != other[segment].lo ||
-                    base[segment].hi != other[segment].hi)
-                    throw std::runtime_error(
-                        "segment union requires aligned ranges");
-                // Earlier merges may retain the other class and invalidate snapshots.
-                MergeClasses(SegmentAt(nodes.front(), base[segment].lo).classId,
-                             SegmentAt(nodes[index], other[segment].lo).classId);
-            }
-        }
-    }
-
-    void MarkClassFixedWidth(size_t classId) {
-        classId = FindClass(classId);
-        Class &cls = m_classes.at(classId);
-        if (!cls.active)
-            throw std::runtime_error("cannot fix inactive segment class");
-        cls.fixedWidth = true;
-    }
-
-    bool MarkFixedWidthRange(int64_t id, uint32_t lo, uint32_t hi) {
-        if (lo >= hi) return false;
-        if (hi > Width(id))
-            throw std::runtime_error("fixed-width range exceeds node width");
-
-        bool changed = Split(id, lo);
-        changed = Split(id, hi) || changed;
-        while (true) {
-            size_t classId = kInvalidMember;
-            for (const auto &[rangeLo, range] : m_segments.at(id)) {
-                (void)rangeLo;
-                if (range.hi <= lo || range.lo >= hi ||
-                    IsFixedWidth(range))
-                    continue;
-                classId = range.classId;
-                break;
-            }
-            if (classId == kInvalidMember) return changed;
-            MarkClassFixedWidth(classId);
-            changed = true;
-        }
+        if (a != left.end() || b != right.end())
+            throw std::runtime_error("incompatible package widths");
     }
 
     void MarkFixedWidth(int64_t id) {
-        MarkFixedWidthRange(id, 0, Width(id));
+        for (const auto &[lo, segment] : Ranges(id))
+            m_classes[FindClass(segment.classId)].fixedWidth = true;
     }
 
-    bool Split(int64_t id, uint32_t cut) {
-        if (cut == 0 || cut >= Width(id)) return false;
+    void Split(int64_t id, uint32_t cut) {
+        if (cut == 0 || cut >= Width(id)) return;
         auto &nodeSegments = m_segments.at(id);
         auto it = nodeSegments.upper_bound(cut);
-        if (it == nodeSegments.begin()) return false;
+        if (it == nodeSegments.begin()) return;
         --it;
-        if (it->second.lo == cut || cut >= it->second.hi) return false;
+        if (it->second.lo == cut || cut >= it->second.hi) return;
         const size_t oldId = FindClass(it->second.classId);
         Class &old = m_classes.at(oldId);
         if (!old.active) throw std::runtime_error("split inactive segment class");
@@ -572,20 +493,16 @@ class SegmentAnalyzer {
                 FindClass(current->second.classId) != oldId)
                 throw std::runtime_error("corrupt segment equivalence class");
             const uint32_t hi = current->second.hi;
-            segments.erase(current);
-            segments.emplace(member.lo,
-                             SegmentView{member.lo,
-                                         member.lo + offset,
-                                         lowId});
-            segments.emplace(member.lo + offset,
-                             SegmentView{member.lo + offset, hi, highId});
+            const uint32_t mid = member.lo + offset;
+            current->second = {member.lo, mid, lowId};
+            segments.emplace_hint(std::next(current), mid,
+                                  SegmentView{mid, hi, highId});
             AppendMember(lowId, memberId);
             AppendMember(
                 highId,
                 NewMember({member.nodeId, member.lo + offset}));
             memberId = nextMember;
         }
-        return true;
     }
 
     void MergeClasses(size_t lhsId, size_t rhsId) {
@@ -622,11 +539,10 @@ class SegmentAnalyzer {
     void FinalizeClasses() {
         for (size_t id = 0; id < m_classes.size(); ++id) {
             Class &cls = m_classes[id];
-            cls.members.clear();
             if (!cls.active) continue;
             if (FindClass(id) != id)
                 throw std::runtime_error("active segment class is not a root");
-            cls.members.reserve(cls.memberCount);
+            size_t count = 0;
 
             size_t memberId = cls.memberHead;
             while (memberId != kInvalidMember) {
@@ -639,22 +555,28 @@ class SegmentAnalyzer {
                     FindClass(segment->second.classId) != id ||
                     segment->second.hi - segment->second.lo != cls.width)
                     throw std::runtime_error("corrupt finalized segment class");
-                cls.members.push_back(record.member);
+                segment->second.classId = id;
+                if (!cls.fixedWidth && cls.width > 1) {
+                    const auto tag = m_ir.Node(record.member.nodeId).tag;
+                    if (tag == BTOR2_TAG_input || tag == BTOR2_TAG_state)
+                        ++cls.variables;
+                }
+                ++count;
                 memberId = record.next;
             }
-            if (cls.members.size() != cls.memberCount)
+            if (count != cls.memberCount)
                 throw std::runtime_error("segment class member count mismatch");
             cls.memberHead = kInvalidMember;
             cls.memberTail = kInvalidMember;
         }
 
-        // The analysis is immutable now, so retain only the compact vectors
-        // used by PackageSizer and release the transient linked-member pool.
+        // All segment lookups now return the canonical class directly.
         std::vector<MemberRecord>().swap(m_memberRecords);
     }
 
     const Btor2IR &m_ir;
     std::unordered_map<int64_t, std::map<uint32_t, SegmentView>> m_segments;
+    std::unordered_map<int64_t, std::vector<ConcatPart>> m_concats;
     std::vector<Class> m_classes;
     std::vector<MemberRecord> m_memberRecords;
     std::vector<std::pair<int64_t, int64_t>> m_comparisons;
@@ -662,286 +584,172 @@ class SegmentAnalyzer {
     std::unordered_map<int64_t, int64_t> m_init;
 };
 
-struct SourceVertex {
-    enum class Kind { Input, State, Constant } kind{Kind::Input};
-    int64_t nodeId{0};
-    uint32_t lo{0};
-    int constantValue{-1};
-
-    bool operator<(const SourceVertex &other) const {
-        return std::tie(kind, nodeId, lo, constantValue) <
-               std::tie(other.kind, other.nodeId, other.lo,
-                        other.constantValue);
-    }
-    bool operator==(const SourceVertex &other) const {
-        return kind == other.kind && nodeId == other.nodeId &&
-               lo == other.lo && constantValue == other.constantValue;
-    }
-};
-
-struct SegmentKey {
-    int64_t nodeId{0};
-    uint32_t lo{0};
-    bool operator<(const SegmentKey &other) const {
-        return std::tie(nodeId, lo) < std::tie(other.nodeId, other.lo);
-    }
-};
-
 class PackageSizer {
   public:
     PackageSizer(const Btor2IR &ir, const SegmentAnalyzer &analysis)
         : m_ir(ir), m_analysis(analysis) {}
 
-    std::unordered_map<size_t, uint32_t> Run() {
-        BuildFeederGraph();
-        ComputeFeeders();
-        BuildComparisonGraphs();
-
-        std::unordered_map<size_t, uint32_t> widths;
+    std::vector<uint32_t> Run() {
         const auto &classes = m_analysis.Classes();
+        std::vector<uint32_t> widths(classes.size());
         for (size_t id = 0; id < classes.size(); ++id) {
             const auto &cls = classes[id];
             if (!cls.active) continue;
-            if (cls.fixedWidth) continue;
-            if (cls.width == 1) {
-                widths[id] = 1;
-                continue;
-            }
+            widths[id] = cls.fixedWidth || cls.width == 1
+                             ? cls.width
+                             : std::min(cls.width, CeilLog2(cls.variables + 2));
+        }
 
-            uint64_t variables = 0;
-            for (const auto &member : cls.members) {
-                const Btor2Tag tag = m_ir.Node(member.nodeId).tag;
-                if (tag == BTOR2_TAG_input || tag == BTOR2_TAG_state)
-                    ++variables;
+        // Only a comparison can improve the general bound. Feeder edges
+        // cannot leave a class, so ignore all other classes entirely.
+        for (const auto &[lhs, rhs] : m_analysis.Comparisons()) {
+            for (const auto &[lo, segment] : m_analysis.Ranges(lhs)) {
+                if (widths[segment.classId] > 1 && !m_analysis.IsFixedWidth(segment))
+                    m_graphs.try_emplace(segment.classId);
             }
-            const uint32_t general =
-                std::min(cls.width, CeilLog2(variables + 2));
-            uint32_t target = general;
-            auto graph = m_graphs.find(id);
-            if (graph != m_graphs.end() && graph->second.simple &&
-                !graph->second.edges.empty()) {
-                target = std::min(target,
-                                  std::min(cls.width,
-                                           CeilLog2(Color(graph->second))));
-            }
-            widths[id] = target;
+        }
+        if (m_graphs.empty()) return widths;
+
+        BuildFeederGraph();
+        Propagate(&Feeder::sources, &Feeder::users);
+        AnalyzeComparisons();
+        Propagate(&Feeder::compared, &Feeder::inputs);
+
+        // In a simple graph every edge touches a constant. Zero and
+        // all-ones have distinct preassigned colors, and free vertices
+        // never touch one another. A third color is needed exactly when
+        // one individual free source is compared with both constants.
+        for (const auto &[segment, feeder] : m_feeders) {
+            auto &graph = m_graphs.at(segment->classId);
+            if (!feeder.sources) graph.simple = false;
+            if (feeder.free && feeder.compared == kConstants)
+                graph.needsThirdColor = true;
+        }
+        for (const auto &[id, graph] : m_graphs) {
+            if (graph.simple && graph.hasEdge)
+                widths[id] = graph.needsThirdColor ? 2 : 1;
         }
         return widths;
     }
 
   private:
+    static constexpr uint8_t kZero = 1, kOnes = 2, kFree = 4;
+    static constexpr uint8_t kConstants = kZero | kOnes;
+
     struct ComparisonGraph {
         bool simple{true};
-        std::set<SourceVertex> vertices;
-        std::set<std::pair<SourceVertex, SourceVertex>> edges;
+        bool hasEdge{false};
+        bool needsThirdColor{false};
     };
 
-    static SegmentKey Key(const SegmentView &segment, int64_t nodeId) {
-        return {nodeId, segment.lo};
-    }
-
-    void AddEdge(const SegmentKey &from, const SegmentKey &to) {
-        m_edges[from].insert(to);
-    }
+    struct Feeder {
+        bool free{false}; // A local choice, distinct from an inherited one.
+        uint8_t sources{0};
+        uint8_t compared{0};
+        std::vector<Feeder *> inputs;
+        std::vector<Feeder *> users;
+    };
 
     void BuildFeederGraph() {
-        for (const Btor2IRNode &node : m_ir.Nodes()) {
-            if (!node.sortId || !IsValueNode(node.tag))
-                continue;
-            for (const SegmentView &segment : m_analysis.Ranges(node.id)) {
-                if (m_analysis.IsFixedWidth(segment) ||
-                    segment.hi - segment.lo == 1)
-                    continue;
-                SegmentKey from{node.id, segment.lo};
-                auto &sources = m_feeders[from];
+        for (const auto &node : m_ir.Nodes()) {
+            if (!m_analysis.NeedsSegments(node)) continue;
+            std::vector<bool> bits;
+            for (const auto &[lo, segment] : m_analysis.Ranges(node.id)) {
+                if (!m_graphs.count(segment.classId)) continue;
+                auto &from = m_feeders[&segment];
+                auto connect = [&](int64_t id, uint32_t bit) {
+                    // The segment boundaries were aligned before sizing.
+                    const auto &source = m_analysis.Ranges(id).at(bit);
+                    assert(source.classId == segment.classId);
+                    auto &input = m_feeders[&source];
+                    from.inputs.push_back(&input);
+                    input.users.push_back(&from);
+                };
                 switch (node.tag) {
                 case BTOR2_TAG_input:
-                    sources.insert(
-                        {SourceVertex::Kind::Input, node.id, segment.lo, -1});
+                    from.free = true;
                     break;
-                case BTOR2_TAG_state: {
-                    // A missing init or next introduces a free value. Follow
-                    // both assignments so copies share their original sources.
+                case BTOR2_TAG_state:
                     for (const auto *assignments :
                          {&m_analysis.Init(), &m_analysis.Next()}) {
                         const auto it = assignments->find(node.id);
-                        if (it == assignments->end()) {
-                            sources.insert({SourceVertex::Kind::State,
-                                            node.id, segment.lo, -1});
-                        } else if (it->second != node.id) {
-                            const int64_t value = it->second;
-                            const auto feeder =
-                                m_analysis.SegmentAt(value, segment.lo);
-                            AddEdge(from, Key(feeder, value));
-                        }
+                        if (it == assignments->end()) from.free = true;
+                        else if (it->second != node.id) connect(it->second, lo);
                     }
+                    break;
+                case BTOR2_TAG_ite:
+                    connect(node.args[1], lo);
+                    connect(node.args[2], lo);
+                    break;
+                case BTOR2_TAG_slice:
+                    connect(node.args[0], static_cast<uint32_t>(node.args[2]) + lo);
+                    break;
+                case BTOR2_TAG_concat: {
+                    const auto &parts = m_analysis.ConcatParts(node.id);
+                    auto it = std::upper_bound(parts.begin(), parts.end(), lo,
+                        [](uint32_t bit, const auto &part) { return bit < part.offset; });
+                    const auto &part = *std::prev(it);
+                    connect(part.id, lo - part.offset);
                     break;
                 }
                 default:
                     if (IsConstant(node.tag)) {
-                        const std::vector<bool> bits = ConstantBits(m_ir, node);
-                        const int value = bits[segment.lo] ? 1 : 0;
-                        // Equal constants share one comparison-graph vertex.
-                        sources.insert(
-                            {SourceVertex::Kind::Constant, 0, 0, value});
-                    } else if (node.tag == BTOR2_TAG_ite) {
-                        AddEdge(from,
-                                Key(m_analysis.SegmentAt(node.args[1], segment.lo),
-                                    node.args[1]));
-                        AddEdge(from,
-                                Key(m_analysis.SegmentAt(node.args[2], segment.lo),
-                                    node.args[2]));
-                    } else if (node.tag == BTOR2_TAG_slice) {
-                        const uint32_t lower =
-                            static_cast<uint32_t>(node.args[2]);
-                        AddEdge(from,
-                                Key(m_analysis.SegmentAt(
-                                        node.args[0], lower + segment.lo),
-                                    node.args[0]));
-                    } else if (node.tag == BTOR2_TAG_concat) {
-                        const uint32_t lowWidth =
-                            m_ir.Sort(m_ir.Node(node.args[1]).sortId).width;
-                        const int64_t operand = segment.lo < lowWidth
-                                                    ? node.args[1]
-                                                    : node.args[0];
-                        const uint32_t bit = segment.lo < lowWidth
-                                                 ? segment.lo
-                                                 : segment.lo - lowWidth;
-                        AddEdge(from,
-                                Key(m_analysis.SegmentAt(operand, bit), operand));
+                        if (bits.empty()) bits = ConstantBits(m_ir, node);
+                        from.sources = bits[lo] ? kOnes : kZero;
                     }
                     break;
                 }
+                if (from.free) from.sources = kFree;
             }
         }
     }
 
-    void ComputeFeeders() {
-        bool changed = true;
-        while (changed) {
-            changed = false;
-            for (const auto &[from, targets] : m_edges) {
-                auto &feeders = m_feeders[from];
-                for (const SegmentKey &target : targets) {
-                    const auto &source = m_feeders[target];
-                    const size_t before = feeders.size();
-                    feeders.insert(source.begin(), source.end());
-                    changed = changed || feeders.size() != before;
-                }
+    // Monotone propagation over copies, including sequential cycles. Each
+    // mask changes at most three times, independent of the number of sources.
+    void Propagate(uint8_t Feeder::*mask, std::vector<Feeder *> Feeder::*edges) {
+        std::vector<Feeder *> work;
+        for (auto &[segment, feeder] : m_feeders)
+            if (feeder.*mask) work.push_back(&feeder);
+        while (!work.empty()) {
+            auto *from = work.back();
+            work.pop_back();
+            for (auto *to : from->*edges) {
+                const uint8_t updated = to->*mask | from->*mask;
+                if (updated == to->*mask) continue;
+                to->*mask = updated;
+                work.push_back(to);
             }
         }
     }
 
-    void BuildComparisonGraphs() {
-        // All feeder edges stay within a class. A union (e.g. an ITE)
-        // could otherwise hide a branch with no resolved source.
-        for (const auto &[key, sources] : m_feeders) {
-            if (sources.empty()) {
-                const auto segment = m_analysis.SegmentAt(key.nodeId, key.lo);
-                m_graphs[segment.classId].simple = false;
-            }
-        }
-
-        const auto onlyConstants = [](const auto &sources) {
-            return std::all_of(
-                sources.begin(), sources.end(), [](const SourceVertex &source) {
-                    return source.kind == SourceVertex::Kind::Constant;
-                });
-        };
-        for (const auto &[lhsId, rhsId] : m_analysis.Comparisons()) {
-            const auto lhsSegments = m_analysis.Ranges(lhsId);
-            for (const SegmentView &lhs : lhsSegments) {
-                if (m_analysis.IsFixedWidth(lhs) ||
-                    lhs.hi - lhs.lo == 1)
-                    continue;
-                ComparisonGraph &graph = m_graphs[lhs.classId];
-                if (!graph.simple) continue;
-                const SegmentView rhs = m_analysis.SegmentAt(rhsId, lhs.lo);
-                const auto &left = m_feeders.at(Key(lhs, lhsId));
-                const auto &right = m_feeders.at(Key(rhs, rhsId));
-                // Each free value must retain its comparisons to constants
-                // through all copies, including those in later frames.
-                if (!onlyConstants(left) && !onlyConstants(right)) {
+    void AnalyzeComparisons() {
+        for (const auto &[lhs, rhs] : m_analysis.Comparisons()) {
+            for (const auto &[lo, segment] : m_analysis.Ranges(lhs)) {
+                auto found = m_graphs.find(segment.classId);
+                if (found == m_graphs.end()) continue;
+                auto &graph = found->second;
+                auto &a = m_feeders.at(&segment);
+                auto &b = m_feeders.at(&m_analysis.Ranges(rhs).at(lo));
+                if ((a.sources & b.sources) & kFree) {
                     graph.simple = false;
                     continue;
                 }
-                graph.vertices.insert(left.begin(), left.end());
-                graph.vertices.insert(right.begin(), right.end());
-                for (const SourceVertex &a : left) {
-                    for (const SourceVertex &b : right) {
-                        if (a == b) continue;
-                        graph.edges.insert(a < b ? std::make_pair(a, b)
-                                                 : std::make_pair(b, a));
-                    }
-                }
+                // Equal constant vertices have no self-edge. Propagate
+                // opposite constants back to the actual free choices.
+                if ((a.sources | b.sources) == kConstants ||
+                    ((a.sources | b.sources) & kFree))
+                    graph.hasEdge = true;
+                a.compared |= b.sources & kConstants;
+                b.compared |= a.sources & kConstants;
             }
         }
-    }
-
-    static uint64_t Color(const ComparisonGraph &graph) {
-        std::vector<SourceVertex> vertices(graph.vertices.begin(),
-                                           graph.vertices.end());
-        std::map<SourceVertex, size_t> index;
-        for (size_t i = 0; i < vertices.size(); ++i) index[vertices[i]] = i;
-        std::vector<std::set<size_t>> adjacent(vertices.size());
-        for (const auto &[lhs, rhs] : graph.edges) {
-            const size_t a = index.at(lhs);
-            const size_t b = index.at(rhs);
-            adjacent[a].insert(b);
-            adjacent[b].insert(a);
-        }
-
-        const int uncolored = -1;
-        std::vector<int> colors(vertices.size(), uncolored);
-        std::map<int, int> constantColors;
-        int nextConstantColor = 0;
-        for (size_t i = 0; i < vertices.size(); ++i) {
-            if (vertices[i].kind != SourceVertex::Kind::Constant) continue;
-            auto [it, inserted] = constantColors.emplace(
-                vertices[i].constantValue, nextConstantColor);
-            if (inserted) ++nextConstantColor;
-            colors[i] = it->second;
-        }
-
-        while (std::find(colors.begin(), colors.end(), uncolored) !=
-               colors.end()) {
-            size_t selected = vertices.size();
-            size_t bestSaturation = 0;
-            size_t bestDegree = 0;
-            for (size_t i = 0; i < vertices.size(); ++i) {
-                if (colors[i] != uncolored) continue;
-                std::set<int> neighborColors;
-                for (size_t neighbor : adjacent[i]) {
-                    if (colors[neighbor] != uncolored)
-                        neighborColors.insert(colors[neighbor]);
-                }
-                if (selected == vertices.size() ||
-                    neighborColors.size() > bestSaturation ||
-                    (neighborColors.size() == bestSaturation &&
-                     adjacent[i].size() > bestDegree)) {
-                    selected = i;
-                    bestSaturation = neighborColors.size();
-                    bestDegree = adjacent[i].size();
-                }
-            }
-            std::set<int> forbidden;
-            for (size_t neighbor : adjacent[selected]) {
-                if (colors[neighbor] != uncolored)
-                    forbidden.insert(colors[neighbor]);
-            }
-            int color = 0;
-            while (forbidden.count(color)) ++color;
-            colors[selected] = color;
-        }
-        int maxColor = colors.empty() ? 0 :
-            *std::max_element(colors.begin(), colors.end());
-        return static_cast<uint64_t>(maxColor + 1);
     }
 
     const Btor2IR &m_ir;
     const SegmentAnalyzer &m_analysis;
-    std::map<SegmentKey, std::set<SegmentKey>> m_edges;
-    std::map<SegmentKey, std::set<SourceVertex>> m_feeders;
+    // Finalized segment maps are immutable. References to unordered_map
+    // elements also remain stable across rehashes while connecting edges.
+    std::unordered_map<const SegmentView *, Feeder> m_feeders;
     std::unordered_map<size_t, ComparisonGraph> m_graphs;
 };
 
@@ -952,17 +760,18 @@ class PackageResize::Rewriter {
     Rewriter(PackageResize &resize,
              const Btor2IR &input,
              const SegmentAnalyzer &analysis,
-             const std::unordered_map<size_t, uint32_t> &widths)
+             const std::vector<uint32_t> &widths)
         : m_resize(resize), m_input(input),
           m_analysis(analysis),
           m_widths(widths) {}
 
     Btor2IR Run() {
+        m_output.ReserveNodes(m_input.Nodes().size());
+        m_pieces.reserve(m_input.Nodes().size());
         // Rewrite in source topological order so very deep bit-level cones do not
         // consume the C++ call stack. Constant proxies are inserted before use.
         for (const Btor2IRNode &node : m_input.Nodes()) {
-            if (node.sortId && IsValueNode(node.tag))
-                Build(node.id);
+            if (m_analysis.NeedsSegments(node)) Build(node.id);
         }
         for (const Btor2IRNode &node : m_input.Nodes()) {
             switch (node.tag) {
@@ -991,7 +800,6 @@ class PackageResize::Rewriter {
         uint32_t hi{0};
         uint32_t width{0};
         int64_t nodeId{0};
-        size_t classId{0};
     };
 
     int64_t EnsureSort(uint32_t width) {
@@ -1018,13 +826,12 @@ class PackageResize::Rewriter {
         node.args = args;
         node.symbol = std::move(symbol);
         node.constant = std::move(constant);
-        m_output.AddNode(node);
-        return node.id;
+        const int64_t id = node.id;
+        m_output.AddNode(std::move(node));
+        return id;
     }
 
     uint32_t TargetWidth(const SegmentView &segment) const {
-        if (m_analysis.IsFixedWidth(segment))
-            return segment.hi - segment.lo;
         return m_widths.at(segment.classId);
     }
 
@@ -1060,7 +867,7 @@ class PackageResize::Rewriter {
     std::vector<Piece> BuildVariable(const Btor2IRNode &node) {
         std::vector<Piece> result;
         Port port{node.id, m_input.Sort(node.sortId).width, {}};
-        for (const SegmentView &segment : m_analysis.Ranges(node.id)) {
+        for (const auto &[lo, segment] : m_analysis.Ranges(node.id)) {
             const uint32_t originalWidth = segment.hi - segment.lo;
             const uint32_t width = TargetWidth(segment);
             const std::string symbol =
@@ -1071,7 +878,7 @@ class PackageResize::Rewriter {
             const int64_t id = AddNode(
                 node.tag, width, {}, 0, symbol);
             result.push_back(
-                {segment.lo, segment.hi, width, id, segment.classId});
+                {segment.lo, segment.hi, width, id});
             port.segments.push_back({id, segment.lo, originalWidth});
         }
         auto &ports = node.tag == BTOR2_TAG_input ? m_resize.m_inputs : m_resize.m_states;
@@ -1082,7 +889,7 @@ class PackageResize::Rewriter {
     std::vector<Piece> BuildConstant(const Btor2IRNode &node) {
         const std::vector<bool> bits = ConstantBits(m_input, node);
         std::vector<Piece> result;
-        for (const SegmentView &segment : m_analysis.Ranges(node.id)) {
+        for (const auto &[lo, segment] : m_analysis.Ranges(node.id)) {
             const uint32_t width = TargetWidth(segment);
             const bool first = bits[segment.lo];
             const bool uniform = std::all_of(
@@ -1095,17 +902,17 @@ class PackageResize::Rewriter {
             const int64_t id =
                 AddNode(first ? BTOR2_TAG_ones : BTOR2_TAG_zero, width);
             result.push_back(
-                {segment.lo, segment.hi, width, id, segment.classId});
+                {segment.lo, segment.hi, width, id});
         }
         return result;
     }
 
     const Piece &PieceAt(const std::vector<Piece> &pieces,
                          uint32_t bit) const {
-        auto it = std::find_if(pieces.begin(), pieces.end(), [&](const Piece &p) {
-            return p.lo <= bit && bit < p.hi;
-        });
-        if (it == pieces.end()) throw std::runtime_error("missing rewritten segment");
+        auto it = std::lower_bound(pieces.begin(), pieces.end(), bit,
+            [](const Piece &p, uint32_t bit) { return p.lo < bit; });
+        if (it == pieces.end() || it->lo != bit)
+            throw std::runtime_error("missing rewritten segment");
         return *it;
     }
 
@@ -1134,8 +941,7 @@ class PackageResize::Rewriter {
                                                           : BTOR2_TAG_or;
         for (size_t i = 1; i < comparisons.size(); ++i)
             result = AddNode(combine, 1, {result, comparisons[i], 0}, 2);
-        const SegmentView segment = m_analysis.Ranges(node.id).front();
-        return {{0, 1, 1, result, segment.classId}};
+        return {{0, 1, 1, result}};
     }
 
     int64_t BoolConstant(bool value) {
@@ -1187,8 +993,7 @@ class PackageResize::Rewriter {
             prefixEqual = BoolAnd(prefixEqual, equal);
         }
         if (inclusive) result = BoolOr(result, prefixEqual);
-        const SegmentView segment = m_analysis.Ranges(node.id).front();
-        return {{0, 1, 1, result, segment.classId}};
+        return {{0, 1, 1, result}};
     }
 
     std::vector<Piece> BuildIte(const Btor2IRNode &node) {
@@ -1196,7 +1001,7 @@ class PackageResize::Rewriter {
         const auto &onTrue = Build(node.args[1]);
         const auto &onFalse = Build(node.args[2]);
         std::vector<Piece> result;
-        for (const SegmentView &segment : m_analysis.Ranges(node.id)) {
+        for (const auto &[lo, segment] : m_analysis.Ranges(node.id)) {
             const Piece &lhs = PieceAt(onTrue, segment.lo);
             const Piece &rhs = PieceAt(onFalse, segment.lo);
             const uint32_t width = TargetWidth(segment);
@@ -1206,7 +1011,7 @@ class PackageResize::Rewriter {
             const int64_t id = AddNode(
                 BTOR2_TAG_ite, width, {selector, lhs.nodeId, rhs.nodeId}, 3);
             result.push_back(
-                {segment.lo, segment.hi, width, id, segment.classId});
+                {segment.lo, segment.hi, width, id});
         }
         return result;
     }
@@ -1215,32 +1020,25 @@ class PackageResize::Rewriter {
         const auto &source = Build(node.args[0]);
         const uint32_t lower = static_cast<uint32_t>(node.args[2]);
         std::vector<Piece> result;
-        for (const SegmentView &segment : m_analysis.Ranges(node.id)) {
+        for (const auto &[lo, segment] : m_analysis.Ranges(node.id)) {
             const Piece &input = PieceAt(source, lower + segment.lo);
             result.push_back({segment.lo,
                               segment.hi,
                               input.width,
-                              input.nodeId,
-                              segment.classId});
+                              input.nodeId});
         }
         return result;
     }
 
     std::vector<Piece> BuildConcat(const Btor2IRNode &node) {
-        const auto &high = Build(node.args[0]);
-        const auto &low = Build(node.args[1]);
-        const uint32_t lowWidth =
-            m_input.Sort(m_input.Node(node.args[1]).sortId).width;
         std::vector<Piece> result;
-        for (const SegmentView &segment : m_analysis.Ranges(node.id)) {
-            const Piece &input = segment.lo < lowWidth
-                                     ? PieceAt(low, segment.lo)
-                                     : PieceAt(high, segment.lo - lowWidth);
-            result.push_back({segment.lo,
-                              segment.hi,
-                              input.width,
-                              input.nodeId,
-                              segment.classId});
+        result.reserve(m_analysis.Ranges(node.id).size());
+        for (const auto &part : m_analysis.ConcatParts(node.id)) {
+            for (auto piece : Build(part.id)) {
+                piece.lo += part.offset;
+                piece.hi += part.offset;
+                result.push_back(piece);
+            }
         }
         return result;
     }
@@ -1252,7 +1050,7 @@ class PackageResize::Rewriter {
         for (uint32_t i = 0; i < operands; ++i) args[i] = Whole(node.args[i]);
         const int64_t full = AddNode(node.tag, resultWidth, args, node.nargs);
         std::vector<Piece> result;
-        for (const SegmentView &segment : m_analysis.Ranges(node.id)) {
+        for (const auto &[lo, segment] : m_analysis.Ranges(node.id)) {
             const uint32_t width = segment.hi - segment.lo;
             if (!m_analysis.IsFixedWidth(segment) ||
                 TargetWidth(segment) != width)
@@ -1268,7 +1066,7 @@ class PackageResize::Rewriter {
                                 1); // Slice bounds are immediates, not node operands.
             }
             result.push_back(
-                {segment.lo, segment.hi, width, piece, segment.classId});
+                {segment.lo, segment.hi, width, piece});
         }
         return result;
     }
@@ -1318,7 +1116,7 @@ class PackageResize::Rewriter {
     PackageResize &m_resize;
     const Btor2IR &m_input;
     const SegmentAnalyzer &m_analysis;
-    const std::unordered_map<size_t, uint32_t> &m_widths;
+    const std::vector<uint32_t> &m_widths;
     Btor2IR m_output;
     std::unordered_map<uint32_t, int64_t> m_sorts;
     std::unordered_map<int64_t, std::vector<Piece>> m_pieces;
@@ -1336,8 +1134,7 @@ PackageResize::PackageResize(const Btor2IR &ir) {
     SegmentAnalyzer analyzer(normalized);
     analyzer.Run();
 
-    PackageSizer sizer(normalized, analyzer);
-    const auto widths = sizer.Run();
+    const auto widths = PackageSizer(normalized, analyzer).Run();
 
     Rewriter rewriter(*this, normalized, analyzer, widths);
     m_ir = rewriter.Run();

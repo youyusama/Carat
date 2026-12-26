@@ -21,7 +21,8 @@ Btor2IR ReduceToPropertyCoi(const Btor2IR &ir) {
     std::unordered_map<int64_t, int64_t> initNodes;
     std::unordered_map<int64_t, int64_t> nextNodes;
     std::vector<int64_t> worklist;
-    std::unordered_set<int64_t> liveNodes;
+    std::vector<bool> live(ir.Nodes().size());
+    size_t liveCount = 0;
 
     // Constraints are roots because dropping assumptions changes reachability.
     for (const Btor2IRNode &node : ir.Nodes()) {
@@ -44,9 +45,12 @@ Btor2IR ReduceToPropertyCoi(const Btor2IR &ir) {
     while (!worklist.empty()) {
         const int64_t id = std::abs(worklist.back());
         worklist.pop_back();
-        if (!liveNodes.insert(id).second) continue;
+        const size_t index = ir.NodeIndex(id);
+        if (live[index]) continue;
+        live[index] = true;
+        ++liveCount;
 
-        const Btor2IRNode &node = ir.Node(id);
+        const Btor2IRNode &node = ir.Nodes()[index];
         for (uint32_t i = 0; i < node.nargs; ++i)
             worklist.push_back(node.args[i]);
 
@@ -58,6 +62,7 @@ Btor2IR ReduceToPropertyCoi(const Btor2IR &ir) {
     }
 
     Btor2IR output;
+    output.ReserveNodes(liveCount);
     output.ReserveFreshIdsAfter(ir);
     std::unordered_set<int64_t> copiedSorts;
     const auto copySort = [&](auto &&self, int64_t sortId) -> void {
@@ -70,14 +75,12 @@ Btor2IR ReduceToPropertyCoi(const Btor2IR &ir) {
         output.AddSort(sort);
     };
 
-    // Retain only sorts reachable from live nodes, including array sub-sorts.
-    for (const Btor2IRNode &node : ir.Nodes()) {
-        if (liveNodes.count(node.id)) copySort(copySort, node.sortId);
-    }
-
     // Original order preserves the BTOR2 topological definition order and IDs.
-    for (const Btor2IRNode &node : ir.Nodes()) {
-        if (liveNodes.count(node.id)) output.AddNode(node);
+    for (size_t index = 0; index < live.size(); ++index) {
+        if (!live[index]) continue;
+        const auto &node = ir.Nodes()[index];
+        copySort(copySort, node.sortId);
+        output.AddNode(node);
     }
     return output;
 }
@@ -89,7 +92,7 @@ WLModel::WLModel(const Settings &settings, Log &log)
       m_disableCoi(settings.wlDisableCoi),
       m_disableArraySimplify(settings.wlDisableArraySimplify),
       m_log(log) {
-    m_sourceIr.ValidateSupportedArrays();
+    if (m_sourceIr.HasArrays()) m_sourceIr.ValidateSupportedArrays();
 }
 
 WLModel::~WLModel() = default;

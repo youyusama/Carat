@@ -159,6 +159,11 @@ set(BOOLECTOR_LINGELING_LIB
 if(NOT EXISTS ${BOOLECTOR_LIB})
     message(FATAL_ERROR "Native BTOR2 frontend requires '${BOOLECTOR_LIB}'")
 endif()
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/deps/btor2tools/deps/install/include/boolector/boolector.h"
+     BOOLECTOR_AIG_API REGEX "boolector_aig_get_children")
+if(NOT BOOLECTOR_AIG_API)
+    message(FATAL_ERROR "Run ./setup.sh to install the Boolector AIG access patch")
+endif()
 set(LIBS ${LIBS}
     ${BOOLECTOR_LIB}
     ${BOOLECTOR_BTOR2PARSER_LIB}

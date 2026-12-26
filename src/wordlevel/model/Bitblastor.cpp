@@ -55,21 +55,36 @@ const std::unordered_map<Btor2Tag, BinaryFn> kBinaryOps{
 
 struct AigGateCollector {
     std::vector<Bitblastor::AigGate> gates;
-    std::unordered_set<uint64_t> visited;
-};
+    std::vector<bool> visited;
+    std::vector<Bitblastor::AigGate> stack;
 
-void CollectAigGate(void *state,
-                    bool isPost,
-                    uint64_t node,
-                    const char *,
-                    uint64_t child0,
-                    uint64_t child1) {
-    if (!isPost || !child0) return;
-    auto *collector = static_cast<AigGateCollector *>(state);
-    const uint64_t normalized = node & ~UINT64_C(1);
-    if (!collector->visited.insert(normalized).second) return;
-    collector->gates.push_back({normalized, child0, child1});
-}
+    void Collect(BoolectorAIGMgr *manager, uint32_t literal) {
+        // The manager retains the bitblasted roots and assigns increasing IDs.
+        // Both polarities share a gate. Its children always have smaller IDs.
+        if (literal <= 1) return;
+        const size_t id = literal >> 1;
+        if (visited.size() <= id) visited.resize(id + 1);
+        if (visited[id]) return;
+        stack.push_back({literal & ~1u});
+        while (!stack.empty()) {
+            auto gate = stack.back();
+            stack.pop_back();
+            if (gate.child0) {
+                gates.push_back(gate);
+                continue;
+            }
+            const auto var = gate.node >> 1;
+            if (visited[var]) continue;
+            visited[var] = true;
+            if (!boolector_aig_get_children(manager, gate.node, &gate.child0, &gate.child1))
+                continue;
+            // Match Boolector's postorder: child 1, child 0, then the AND.
+            stack.push_back(gate);
+            stack.push_back({gate.child0 & ~1u});
+            stack.push_back({gate.child1 & ~1u});
+        }
+    }
+};
 
 } // namespace
 
@@ -100,17 +115,21 @@ class Bitblastor::ScalarContext::Impl {
          LeafResolver resolver)
         : bitblastor(owner),
           ir(source),
-          leafResolver(std::move(resolver)) {}
+          leafResolver(std::move(resolver)),
+          values(source.Nodes().size() + 1) {}
 
     BoolectorNode *Lower(int64_t signedId) {
-        auto cached = values.find(signedId);
-        if (cached != values.end()) return cached->second;
+        // Rewritten IDs are mostly dense. Bound the array by the actual IR
+        // size and keep signed inversions and sparse IDs in a side table.
+        auto &cached = signedId > 0 && static_cast<uint64_t>(signedId) < values.size()
+                           ? values[signedId]
+                           : otherValues[signedId];
+        if (cached) return cached;
 
         Btor *btor = bitblastor.BtorInstance();
         if (signedId < 0) {
-            BoolectorNode *result = boolector_not(btor, Lower(-signedId));
-            values.emplace(signedId, result);
-            return result;
+            cached = boolector_not(btor, Lower(-signedId));
+            return cached;
         }
 
         const Btor2IRNode &node = ir.Node(signedId);
@@ -176,14 +195,15 @@ class Bitblastor::ScalarContext::Impl {
                 "unsupported scalar word-level node " +
                 std::to_string(node.id));
         }
-        values.emplace(signedId, result);
+        cached = result;
         return result;
     }
 
     Bitblastor &bitblastor;
     const Btor2IR &ir;
     LeafResolver leafResolver;
-    std::unordered_map<int64_t, BoolectorNode *> values;
+    std::vector<BoolectorNode *> values;
+    std::unordered_map<int64_t, BoolectorNode *> otherValues;
 };
 
 Bitblastor::Bitblastor(const Btor2IR &ir)
@@ -219,20 +239,19 @@ Bitblastor::CreateScalarContext(LeafResolver leafResolver) {
 }
 
 std::vector<uint64_t> Bitblastor::Bitblast(BoolectorNode *node) {
-    boolector_aig_bitblast(m_impl->aigManager, node);
-    boolector_aig_visit(m_impl->aigManager,
-                       node,
-                       CollectAigGate,
-                       &m_impl->gateCollector);
+    // get_bits also synthesizes the AIG on the first request for this node.
     const size_t width = boolector_get_width(m_impl->btor, node);
-    uint64_t *raw = boolector_aig_get_bits(m_impl->aigManager, node);
     std::vector<uint64_t> result(width);
+    uint64_t *raw = boolector_aig_get_bits(m_impl->aigManager, node);
     for (size_t bit = 0; bit < width; ++bit)
         result[bit] = raw[width - bit - 1];
     boolector_aig_free_bits(m_impl->aigManager, raw, width);
-    for (auto lit : result)
-        if (lit > std::numeric_limits<unsigned>::max())
+    // The visitor used to process roots MSB first, unlike our port layout.
+    for (auto it = result.rbegin(); it != result.rend(); ++it) {
+        if (*it > std::numeric_limits<uint32_t>::max())
             throw std::overflow_error("bitblasted literal exceeds AIGER capacity");
+        m_impl->gateCollector.Collect(m_impl->aigManager, static_cast<uint32_t>(*it));
+    }
     return result;
 }
 
@@ -264,12 +283,16 @@ class BoolectorModel {
   public:
     explicit BoolectorModel(const Btor2IR &ir) : bitblastor(ir) {}
 
+    struct Root {
+        BoolectorNode *node{nullptr};
+        std::vector<uint64_t> bits;
+    };
+
     Bitblastor bitblastor;
-    std::vector<BoolectorNode *> inputs;
-    std::vector<std::pair<int64_t, BoolectorNode *>> states;
-    std::unordered_map<BoolectorNode *, int64_t> portIds;
-    std::unordered_map<int64_t, BoolectorNode *> init;
-    std::unordered_map<int64_t, BoolectorNode *> next;
+    std::vector<std::pair<int64_t, BoolectorNode *>> inputs;
+    std::vector<std::pair<int64_t, Root>> states;
+    std::unordered_map<int64_t, Root> init;
+    std::unordered_map<int64_t, Root> next;
     BoolectorNode *bad{nullptr};
     std::vector<BoolectorNode *> constraints;
     std::unordered_map<int64_t, BoolectorNode *> variables;
@@ -297,6 +320,7 @@ class Lowering {
             });
         BuildExpressions();
         BuildTransitionSystem();
+        m_scalar.reset();
     }
 
     BoolectorModel &Model() { return m_model; }
@@ -313,11 +337,10 @@ class Lowering {
                 m_model.bitblastor.Variable(node.sortId, symbol);
             if (!m_model.variables.emplace(node.id, var).second)
                 throw std::runtime_error("duplicate word-level node id");
-            m_model.portIds.emplace(var, node.id);
             if (node.tag == BTOR2_TAG_input)
-                m_model.inputs.push_back(var);
+                m_model.inputs.emplace_back(node.id, var);
             else
-                m_model.states.emplace_back(node.id, var);
+                m_model.states.emplace_back(node.id, BoolectorModel::Root{var, {}});
         }
     }
 
@@ -345,10 +368,10 @@ class Lowering {
         for (const Btor2IRNode &node : m_ir.Nodes()) {
             switch (node.tag) {
             case BTOR2_TAG_init:
-                m_model.init[node.args[0]] = m_scalar->Lower(node.args[1]);
+                m_model.init[node.args[0]].node = m_scalar->Lower(node.args[1]);
                 break;
             case BTOR2_TAG_next:
-                m_model.next[node.args[0]] = m_scalar->Lower(node.args[1]);
+                m_model.next[node.args[0]].node = m_scalar->Lower(node.args[1]);
                 break;
             case BTOR2_TAG_bad:
                 m_model.bad = m_scalar->Lower(node.args[0]);
@@ -372,38 +395,20 @@ struct PendingTraceSpan {
     uint32_t width{0};
 };
 
-void RecordTraceSpan(
-    BoolectorNode *node,
-    uint32_t firstInterfaceIndex,
-    uint32_t width,
-    const std::unordered_map<BoolectorNode *, int64_t> &portIds,
-    std::vector<PendingTraceSpan> &spans) {
-    spans.push_back({portIds.at(node), firstInterfaceIndex, width});
-}
-
 void AddInput(
     Bitblastor &bitblastor,
     aiger *aig,
+    int64_t id,
     BoolectorNode *input,
-    std::vector<PendingTraceSpan> &inputSpans,
-    const std::unordered_map<BoolectorNode *, int64_t> &portIds) {
+    std::vector<PendingTraceSpan> &inputSpans) {
     // Emit each word-level input contiguously from logical LSB to MSB.
-    const size_t width =
-        boolector_get_width(bitblastor.BtorInstance(), input);
     const uint32_t firstInput = aig->num_inputs;
     std::vector<uint64_t> bits = bitblastor.Bitblast(input);
-    for (size_t bit = 0; bit < width; ++bit) {
-        aiger_add_input(aig,
-                        bits[bit],
-                        bitblastor.Symbol(bits[bit])
-                            ? bitblastor.Symbol(bits[bit])
-                            : "");
+    for (auto lit : bits) {
+        const char *name = bitblastor.Symbol(lit);
+        aiger_add_input(aig, lit, name ? name : "");
     }
-    RecordTraceSpan(input,
-                    firstInput,
-                    static_cast<uint32_t>(width),
-                    portIds,
-                    inputSpans);
+    inputSpans.push_back({id, firstInput, static_cast<uint32_t>(bits.size())});
 }
 
 std::vector<WordSpan>
@@ -458,49 +463,37 @@ std::shared_ptr<aiger> Bitblast(BoolectorModel &model,
     std::shared_ptr<aiger> result(aiger_init(), AigerDeleter);
     aiger *aig = result.get();
     Bitblastor &bitblastor = model.bitblastor;
-    Btor *btor = bitblastor.BtorInstance();
     std::vector<std::pair<uint64_t, uint64_t>> symbolicInits;
     std::vector<PendingTraceSpan> inputSpans;
     std::vector<PendingTraceSpan> latchSpans;
     unsigned initialStep = 0;
 
     // Emit primary input bits before latches to establish stable CNF variable order.
-    for (BoolectorNode *input : model.inputs) {
-        AddInput(bitblastor,
-                 aig,
-                 input,
-                 inputSpans,
-                 model.portIds);
-    }
-    // Emit state bits as latches, or as inputs when no next function is defined.
-    for (const auto &[id, state] : model.states) {
-        (void)id;
-        bitblastor.Bitblast(state);
-    }
-    for (const auto &[id, init] : model.init) {
-        (void)id;
-        bitblastor.Bitblast(init);
-    }
-    for (const auto &[id, next] : model.next) {
-        (void)id;
-        bitblastor.Bitblast(next);
-    }
+    for (const auto &[id, input] : model.inputs)
+        AddInput(bitblastor, aig, id, input, inputSpans);
+    // Keep the original synthesis order (including init/next map iteration)
+    // for stable AIG IDs. Reuse the results when emitting in state order.
+    auto blastRoots = [&](auto &roots) {
+        for (auto &[id, root] : roots)
+            root.bits = bitblastor.Bitblast(root.node);
+    };
+    blastRoots(model.states);
+    blastRoots(model.init);
+    blastRoots(model.next);
 
+    const std::vector<uint64_t> empty;
     for (const auto &[id, state] : model.states) {
-        BoolectorNode *next =
-            model.next.count(id) ? model.next.at(id) : nullptr;
-        BoolectorNode *init =
-            model.init.count(id) ? model.init.at(id) : nullptr;
-        const size_t width = boolector_get_width(btor, state);
-        std::vector<uint64_t> stateBits = bitblastor.Bitblast(state);
-        std::vector<uint64_t> nextBits =
-            next ? bitblastor.Bitblast(next) : std::vector<uint64_t>{};
-        std::vector<uint64_t> initBits =
-            init ? bitblastor.Bitblast(init) : std::vector<uint64_t>{};
+        const auto next = model.next.find(id);
+        const auto init = model.init.find(id);
+        const auto &stateBits = state.bits;
+        const auto &nextBits = next == model.next.end() ? empty : next->second.bits;
+        const auto &initBits = init == model.init.end() ? empty : init->second.bits;
+        const size_t width = stateBits.size();
         const uint32_t firstInput = aig->num_inputs;
         const uint32_t firstLatch = aig->num_latches;
         if (id == firstState) {
-            if (width != 1 || !init || !next || initBits.front() != 1 || nextBits.front() != 0)
+            if (width != 1 || initBits.empty() || nextBits.empty() ||
+                initBits.front() != 1 || nextBits.front() != 0)
                 throw std::runtime_error("invalid shared initial-step state");
             initialStep = stateBits.front();
         }
@@ -529,11 +522,9 @@ std::shared_ptr<aiger> Bitblast(BoolectorModel &model,
                 symbolicInits.emplace_back(stateBits[bit], initBits[bit]);
             }
         }
-        RecordTraceSpan(state,
-                        next ? firstLatch : firstInput,
-                        static_cast<uint32_t>(width),
-                        model.portIds,
-                        next ? latchSpans : inputSpans);
+        auto &spans = nextBits.empty() ? inputSpans : latchSpans;
+        spans.push_back({id, nextBits.empty() ? firstInput : firstLatch,
+                         static_cast<uint32_t>(width)});
     }
 
     // Properties and constraints are single-bit Boolector expressions.
@@ -546,8 +537,6 @@ std::shared_ptr<aiger> Bitblast(BoolectorModel &model,
 
     // Materialize Boolector's shared AIG before allocating local reset gates.
     for (const Bitblastor::AigGate &gate : bitblastor.Gates()) {
-        if (std::max({gate.node, gate.child0, gate.child1}) > std::numeric_limits<unsigned>::max())
-            throw std::overflow_error("bitblasted gate exceeds AIGER capacity");
         aiger_add_and(aig, gate.node, gate.child0, gate.child1);
     }
 

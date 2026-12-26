@@ -19,6 +19,21 @@ if [[ ! -f "$BOOLECTOR_LIB" ]]; then
     )
 fi
 
+# btor2tools clones Boolector's bitblast-api branch outside the submodule.
+# Upgrade existing installs too, including a previously interrupted build.
+BOOLECTOR_DIR="$BTOR2TOOLS_DIR/deps/boolector"
+BOOLECTOR_PATCH="$ROOT_DIR/deps/boolector-aig.patch"
+if git -C "$BOOLECTOR_DIR" apply -R --check "$BOOLECTOR_PATCH" 2>/dev/null; then
+    echo "[setup] Boolector patch already applied"
+elif git -C "$BOOLECTOR_DIR" apply --check "$BOOLECTOR_PATCH"; then
+    echo "[setup] patching Boolector AIG access"
+    git -C "$BOOLECTOR_DIR" apply "$BOOLECTOR_PATCH"
+else
+    echo "[setup] Boolector AIG patch cannot be applied cleanly" >&2
+    exit 1
+fi
+cmake --build "$BOOLECTOR_DIR/build" --target install -j "$JOBS"
+
 if [[ ! -x "$BTOR2TOOLS_DIR/build/bin/btorsim" ]]; then
     echo "[setup] building btor2tools"
     (

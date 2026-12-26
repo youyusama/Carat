@@ -52,6 +52,7 @@ class Btor2IR {
 
     // Accepts declared aliases; the returned descriptor always has a canonical ID.
     const Btor2IRSort &Sort(int64_t id) const;
+    size_t NodeIndex(int64_t id) const;
     const Btor2IRNode &Node(int64_t id) const;
     bool HasArrays() const { return m_hasArrays; }
 
@@ -78,8 +79,12 @@ class Btor2IR {
     int64_t AddSort(const Btor2IRSort &sort);
     // Copy all types/aliases into an empty IR, preserving canonical IDs.
     void CopySortsFrom(const Btor2IR &source);
+    void ReserveNodes(size_t count) {
+        m_nodes.reserve(count);
+        m_nodeIndex.reserve(count);
+    }
     // Stores a canonical sortId while preserving the value node's ID and line.
-    void AddNode(const Btor2IRNode &node);
+    void AddNode(Btor2IRNode node);
     void SetHasArrays(bool value) { m_hasArrays = value; }
 
   private:

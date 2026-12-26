@@ -38,22 +38,21 @@ const Btor2IRSort &Btor2IR::Sort(int64_t id) const {
     return m_sorts.at(it->second);
 }
 
-const Btor2IRNode &Btor2IR::Node(int64_t id) const {
+size_t Btor2IR::NodeIndex(int64_t id) const {
     auto it = m_nodeIndex.find(std::abs(id));
     if (it == m_nodeIndex.end()) {
         throw std::runtime_error("BTOR2 references unknown node id " +
                                  std::to_string(id));
     }
-    return m_nodes[it->second];
+    return it->second;
+}
+
+const Btor2IRNode &Btor2IR::Node(int64_t id) const {
+    return m_nodes[NodeIndex(id)];
 }
 
 Btor2IRNode &Btor2IR::MutableNode(int64_t id) {
-    auto it = m_nodeIndex.find(std::abs(id));
-    if (it == m_nodeIndex.end()) {
-        throw std::runtime_error("BTOR2 references unknown node id " +
-                                 std::to_string(id));
-    }
-    return m_nodes[it->second];
+    return m_nodes[NodeIndex(id)];
 }
 
 int64_t Btor2IR::AddSort(const Btor2IRSort &declaration) {
@@ -91,17 +90,16 @@ void Btor2IR::CopySortsFrom(const Btor2IR &source) {
     ReserveFreshIdsAfter(source);
 }
 
-void Btor2IR::AddNode(const Btor2IRNode &node) {
+void Btor2IR::AddNode(Btor2IRNode node) {
     // Keep the vector order for traversal and an ID index for constant-time lookup.
     ObserveId(node.id);
-    Btor2IRNode normalized = node;
-    if (normalized.sortId) normalized.sortId = Sort(normalized.sortId).id;
+    if (node.sortId) node.sortId = Sort(node.sortId).id;
     if (m_sortAliases.count(node.id) ||
         !m_nodeIndex.emplace(node.id, m_nodes.size()).second) {
         throw std::runtime_error("duplicate word-level id " +
                                  std::to_string(node.id));
     }
-    m_nodes.push_back(std::move(normalized));
+    m_nodes.push_back(std::move(node));
 }
 
 void Btor2IR::ObserveId(int64_t id) {
