@@ -124,11 +124,13 @@ BitVector BitVector::Slice(uint32_t upper, uint32_t lower) const {
 
 BitVector BitVector::ZeroExtend(uint32_t amount) const {
     assert(m_value);
+    if (!amount) return *this;
     return BitVector(btorsim_bv_uext(m_value, amount));
 }
 
 BitVector BitVector::SignExtend(uint32_t amount) const {
     assert(m_value);
+    if (!amount) return *this;
     return BitVector(btorsim_bv_sext(m_value, amount));
 }
 
