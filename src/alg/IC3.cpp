@@ -5,6 +5,7 @@
 #include <iterator>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 
 namespace car {
 
@@ -18,7 +19,10 @@ IC3::IC3(Settings settings,
     m_cexStart = nullptr;
     m_checkResult = CheckResult::Unknown;
 
-    m_settings.satSolveInDomain = m_settings.satSolveInDomain && m_settings.solver == MCSATSolver::minicore;
+    // The local SAT domain can omit the fanins of a gate in a frame clause.
+    m_settings.satSolveInDomain = m_settings.satSolveInDomain &&
+                                  m_settings.solver == MCSATSolver::minicore &&
+                                  m_model.GetInnards().empty();
 }
 
 IC3::~IC3() {
@@ -457,7 +461,7 @@ void IC3::InitializeStartSolver() {
         m_startSolver->AddProperty();
         m_startSolver->AddConstraintsK(1);
     } else if (m_model.GetPropKind() == Model::PropKind::Safety &&
-               m_settings.solver == MCSATSolver::minicore && !m_settings.internalSignals) {
+               m_settings.solver == MCSATSolver::minicore && m_model.GetInnards().empty()) {
         // F_k already contains its lemmas. Only the start query assumes bad.
         assert(!m_loopRefuting && m_shoals.empty() && m_walls.empty() && m_dead.empty());
         m_startSolver = m_transSolvers[m_k];
@@ -1295,6 +1299,8 @@ bool IC3::InitiationCheck(const Cube &cb) {
             return true; // Disjoint (UNSAT), check passes.
         }
     }
+    // A gate can contradict a reset even when the cube contains no latch.
+    if (!m_model.GetInnards().empty()) return !m_initSolver->Solve(cb);
     LOG_L(m_log, 3, "Initiation check failed.");
     return false;
 }

@@ -176,6 +176,24 @@ void CircuitGraph::COIRefine() {
 }
 
 
+std::unordered_map<Var, int> CircuitGraph::InnardsLevels() const {
+    std::unordered_map<Var, int> levels;
+    for (Var g : modelGates) {
+        int level = 1;
+        for (Lit l : gatesMap.at(g).fanins) {
+            if (IsConst(l) || IsLatch(VarOf(l))) continue;
+            auto it = levels.find(VarOf(l));
+            if (it == levels.end()) {
+                level = 0;
+                break;
+            }
+            level = std::max(level, it->second + 1);
+        }
+        if (level) levels.emplace(g, level);
+    }
+    return levels;
+}
+
 Var CircuitGraph::NewInputVar() {
     const Var id = ++numVar;
     inputs.emplace_back(id);

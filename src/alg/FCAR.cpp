@@ -16,7 +16,9 @@ FCAR::FCAR(Settings settings,
     m_lastState = nullptr;
     m_checkResult = CheckResult::Unknown;
 
-    m_settings.satSolveInDomain = m_settings.satSolveInDomain && m_settings.solver == MCSATSolver::minicore;
+    m_settings.satSolveInDomain = m_settings.satSolveInDomain &&
+                                  m_settings.solver == MCSATSolver::minicore &&
+                                  m_model.GetInnards().empty();
 }
 
 CheckResult FCAR::Run() {
@@ -126,8 +128,8 @@ bool FCAR::Check() {
                 task.isLocated = false;
 
                 if (task.frameLevel == (m_searchFromInitSucc ? 0 : -1)) {
-                    // A derived gate can contradict the initial latches without a literal conflict.
-                    if (!m_searchFromInitSucc && !m_settings.internalSignals) {
+                    // An innard can contradict the initial latches without a literal conflict.
+                    if (!m_searchFromInitSucc && m_model.GetInnards().empty()) {
                         m_lastState = task.state;
                         return false;
                     } else if (CheckInit(task.state)) {
@@ -176,6 +178,7 @@ bool FCAR::Check() {
 
         // inv
         m_invSolver = std::make_shared<SATSolver>(m_model, MCSATSolver::cadical);
+        if (!m_model.GetInnards().empty()) m_invSolver->AddTrans();
         if (!m_searchFromInitSucc) IsInvariant(0);
         for (int i = 0; i < m_k; ++i) {
             // propagation

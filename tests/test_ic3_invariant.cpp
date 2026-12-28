@@ -315,6 +315,35 @@ static void L2SNumbering() {
     Check(model.LookupPrime(MkLit(2)) == MkLit(1), "L2S rebuilt next value");
 }
 
+static void InnardAssignments() {
+    // g = a & b, a' = !b, b' = input. The current and next gate values differ.
+    auto aig = ReadCircuit("aag 4 1 2 0 1 1\n2\n4 7 0\n6 2 1\n8\n8 6 4\n");
+    Settings settings;
+    settings.eq = 0;
+    settings.internalSignals = true;
+    Log log(0, false);
+    Model model(settings, log, aig);
+    Check(model.GetNumLatches() == 2 && model.GetNumStateVars() == 3, "state variable count");
+    Lit a = MkLit(model.GetModelLatches()[0]);
+    Lit b = MkLit(model.GetModelLatches()[1]);
+    Lit g = model.GetBad();
+    Lit input = MkLit(model.GetModelInputs()[0]);
+    Check(model.IsAnd(g) && !model.IsLatch(g) && model.GetInnardLevel(g) == 1,
+          "innard changed the circuit node kind");
+
+    for (auto backend : {MCSATSolver::minicore, MCSATSolver::minisat, MCSATSolver::cadical}) {
+        SATSolver solver(model, backend);
+        solver.AddTrans();
+        Check(solver.Solve({input, a, ~b}), "expected a valid assignment");
+        Check(solver.GetAssignment(true).first == Cube{input}, "successor must use current inputs");
+        Check(solver.GetAssignment(false).second == Cube{a, ~b, ~g}, "current state");
+        Check(solver.GetAssignment(true).second == Cube{a, b, g}, "next state");
+        Check(solver.Solve({~input, a, b}), "expected a second valid assignment");
+        Check(solver.GetAssignment(false).second == Cube{a, b, g}, "second current state");
+        Check(solver.GetAssignment(true).second == Cube{~a, ~b, ~g}, "second next state");
+    }
+}
+
 static void InnardInitialState() {
     // a and b stay zero. The cube {a & b} contradicts the initial state
     // even though it contains no latch literal that conflicts with a reset.
@@ -328,14 +357,85 @@ static void InnardInitialState() {
     Check(model.GetInnards().size() == 1, "missing internal gate");
     auto checker = CreateBitLevelChecker(settings, model, log);
     Check(checker->Run() == CheckResult::Safe, "FCAR accepted an impossible initial cube");
+
+    // BCAR's invariant must contain I and exclude c=1, d=0, which leads to bad.
+    settings.alg = MCAlgorithm::BCAR;
+    checker = CreateBitLevelChecker(settings, model, log);
+    Check(checker->Run() == CheckResult::Safe, "BCAR rejected a safe circuit");
+    WitnessBuilder builder(settings, log, model);
+    builder.BeginWitness();
+    checker->RefineWitnessPropertyLit(builder);
+    auto holds = [&](unsigned state) {
+        auto *w = builder.m_witnessAig;
+        std::vector<unsigned> values(w->maxvar + 1);
+        for (unsigned i = 0; i < 4; ++i) values[i + 1] = (state >> i) & 1;
+        auto value = [&](unsigned l) { return values[l >> 1] ^ (l & 1); };
+        for (unsigned i = 0; i < w->num_ands; ++i) {
+            const auto &g = w->ands[i];
+            values[g.lhs >> 1] = value(g.rhs0) & value(g.rhs1);
+        }
+        return value(builder.GetPropertyLit());
+    };
+    Check(holds(0), "BCAR witness excludes the initial state");
+    for (unsigned s = 0; s < 16; ++s) {
+        if (!holds(s)) continue;
+        const unsigned next = (s & 3) | ((s & 3) == 3 ? 4 : 0) | ((s & 4) << 1);
+        Check(!(s & 8) && holds(next), "BCAR witness is unsafe or not inductive");
+    }
+}
+
+static void InnardSafetyQueries() {
+    // g = a & b, h = !a & b. Both a and b reset to zero. The latch c
+    // keeps the two clauses non-unit until the query assumes !c.
+    auto aig = ReadCircuit("aag 5 0 3 0 2 1\n2 10 0\n4 10 0\n6 8 1\n6\n8 4 2\n10 4 3\n");
+    Settings settings;
+    settings.eq = 0;
+    settings.internalSignals = true;
+    Log log(0, false);
+    Model model(settings, log, aig);
+    Check(model.GetInnards().size() == 2, "missing state gates");
+    Lit g = MkLit(model.GetInnards()[0]), h = MkLit(model.GetInnards()[1]);
+    Lit c = MkLit(model.GetModelLatches()[2]);
+    IC3 checker(settings, model, log);
+    checker.Init();
+    checker.Extend();
+    auto frame = checker.m_transSolvers[1];
+    frame->AddUC({~g, ~c});
+    frame->AddUC({~h, ~c});
+    frame->SetTempDomainCOI({~c});
+    Check(!frame->Solve({~c}), "mutually exclusive internal gates both true");
+    Check(frame->Solve({c}), "legal state blocked");
+
+    Check(checker.InitiationCheck({g}), "gate contradicts initial latches");
+    Check(!checker.InitiationCheck({~g}), "negated gate holds initially");
+
+    auto stable = ReadCircuit("aag 3 0 2 0 1 1\n2 2 0\n4 4 0\n6\n6 4 2\n");
+    Model hold(settings, log, stable);
+    IC3 ic3(settings, hold, log);
+    ic3.Init();
+    ic3.Extend();
+    Check(ic3.IsInductive({hold.GetBad()}, ic3.m_transSolvers[1]),
+          "stable gate must remain false when false");
+}
+
+static void InnardsRejectJustice() {
+    auto aig = ReadCircuit("aag 1 0 1 0 0 0 0 1\n2 2 0\n1\n2\n");
+    Settings settings;
+    settings.internalSignals = true;
+    Log log(0, false);
+    try {
+        Model model(settings, log, aig);
+    } catch (const std::invalid_argument &) {
+        return;
+    }
+    throw std::runtime_error("Model accepted --is for a justice property");
 }
 
 static void IncrementalNumbering() {
-    // Inputs 1, 2 and latch 3 are outside the cone. Gate 8 is a justice signal.
-    auto aig = ReadCircuit("aag 8 2 5 0 1 0 0 1\n2\n4\n6 6 0\n8 0 1\n10 8 1\n"
-                           "12 10 1\n14 12 1\n1\n16\n16 14 12\n");
+    // Inputs 1, 2 and latch 3 are outside the cone. Gate 8 is the bad signal.
+    auto aig = ReadCircuit("aag 8 2 5 0 1 1\n2\n4\n6 6 0\n8 0 1\n10 8 1\n"
+                           "12 10 1\n14 12 1\n16\n16 14 12\n");
     Settings settings;
-    settings.alg = MCAlgorithm::KLIVE;
     settings.eq = 0;
     settings.internalSignals = true;
     settings.solver = MCSATSolver::minisat;
@@ -424,6 +524,9 @@ int main(int argc, char **argv) {
         SolverMaxVar();
         L2SNumbering();
         InnardInitialState();
+        InnardSafetyQueries();
+        InnardAssignments();
+        InnardsRejectJustice();
         IncrementalNumbering();
         KLiveTemporaryClauses();
         RandomInvariants();

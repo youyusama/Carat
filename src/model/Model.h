@@ -147,26 +147,16 @@ class Model {
 
     const Cube &GetConstraints() { return m_constraints; };
 
-    inline bool IsInnard(int id) {
-        if (m_settings.internalSignals &&
-            m_innards.find(AbsLit(id)) != m_innards.end()) {
-            return true;
-        } else {
-            return false;
-        }
+    size_t GetNumStateVars() const { return m_cnf.latches.size() + m_cnf.innards.size(); }
+    const std::vector<Var> &GetInnards() const { return m_cnf.innards; }
+    bool IsInnard(int id) const { return GetInnardLevel(AbsLit(id)) > 0; }
+
+    int GetInnardLevel(Var id) const {
+        auto it = m_innardsLevels.find(RawVar(MkLit(id)));
+        return it == m_innardsLevels.end() ? 0 : it->second;
     }
 
-    std::vector<Var> &GetInnards() { return m_innardsVec; };
-
-    int GetInnardslvl(Var id) {
-        std::unordered_map<Var, int>::iterator it = m_innardsLvl.find(id);
-        if (it == m_innardsLvl.end()) return 0;
-        return it->second;
-    }
-
-    int GetInnardslvl(Lit lit) {
-        return GetInnardslvl(VarOf(lit));
-    }
+    int GetInnardLevel(Lit lit) const { return GetInnardLevel(VarOf(lit)); }
 
     std::vector<Var> GetCOIDomain(const Cube &c);
 
@@ -220,10 +210,6 @@ class Model {
     void CollectCNFClauses();
 
     void CollectClauses();
-
-    int InnardsLogiclvlDFS(Var id);
-
-    void CollectInnards();
 
     void SimplifyClauses();
 
@@ -298,7 +284,7 @@ class Model {
     struct CNFMapping {
         std::vector<Var> rawToCnf;
         std::vector<Var> cnfToRaw{VAR_UNDEF};
-        std::vector<Var> inputs, latches, gates, propertyInputs;
+        std::vector<Var> inputs, latches, gates, propertyInputs, innards;
     };
     CNFMapping m_cnf;
     Var m_cnfTrueVar{0};
@@ -328,9 +314,7 @@ class Model {
     EquivalenceWitness m_equivalenceWitness;
     bool m_equivalenceWitnessReady{false};
 
-    std::unordered_set<Var> m_innards;
-    std::vector<Var> m_innardsVec;
-    std::unordered_map<Var, int> m_innardsLvl;
+    std::unordered_map<Var, int> m_innardsLevels; // Circuit IDs, before CNF numbering.
 
     int m_kliveStep{0};
     Cube m_kliveSignals;

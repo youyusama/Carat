@@ -1,6 +1,7 @@
 #include "MinisatSolver.h"
 #include <algorithm>
 #include <stdexcept>
+#include <utility>
 
 namespace car {
 MinisatSolver::MinisatSolver(Model &m) : m_model(m) {
@@ -47,7 +48,7 @@ std::pair<Cube, Cube> MinisatSolver::GetAssignment(bool prime) {
     Cube inputs;
     Cube latches;
     inputs.reserve(m_model.GetNumInputs());
-    latches.reserve(m_model.GetNumLatches());
+    latches.reserve(m_model.GetNumStateVars());
     for (Var i : m_model.GetModelInputs()) {
         if (model[static_cast<int>(i)] == Minisat::l_True) {
             inputs.emplace_back(MkLit(i));
@@ -92,7 +93,7 @@ std::pair<Cube, Cube> MinisatSolver::GetAssignment(bool prime) {
             }
         }
     }
-    return std::pair<Cube, Cube>(inputs, latches);
+    return {std::move(inputs), std::move(latches)};
 }
 
 void MinisatSolver::ClearFailed() {

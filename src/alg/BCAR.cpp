@@ -45,7 +45,10 @@ void BCAR::RefineWitnessPropertyLit(WitnessBuilder &builder) const {
             }
         }
     }
-    unsigned invariant_lit = frame_terms.empty() ? builder.TrueLit() : builder.BuildAnd(frame_terms);
+    // BCAR starts at successors of I. The frame intersection R is closed
+    // and contains those successors. ImmediateSatisfiable checked I itself.
+    unsigned invariant_lit = frame_terms.empty() ? builder.TrueLit()
+        : builder.BuildOr({builder.BuildCube(m_model.GetInitialState()), builder.BuildAnd(frame_terms)});
     builder.SetPropertyLit(builder.BuildAnd({builder.GetPropertyLit(), invariant_lit}));
 }
 
@@ -204,6 +207,7 @@ bool BCAR::Check() {
 
         // inv
         m_invSolver = std::make_shared<SATSolver>(m_model, MCSATSolver::cadical);
+        if (!m_model.GetInnards().empty()) m_invSolver->AddTrans();
         IsInvariant(0);
         for (int i = 0; i < m_k; ++i) {
             // propagation
@@ -222,7 +226,6 @@ bool BCAR::Check() {
                 LOG_L(m_log, 1, "Proof at frame ", i + 1);
                 LOG_L(m_log, 1, m_overSequence->FramesInfo());
                 m_overSequence->SetInvariantLevel(i);
-                OverSequenceRefine(i);
                 return true;
             }
         }
@@ -449,49 +452,6 @@ std::shared_ptr<State> BCAR::EnumerateStartState() {
     auto p = m_startSolver->GetAssignment(true);
     auto start_state = std::make_shared<State>(init_state, p.first, p.second, 1);
     return start_state;
-}
-
-
-void BCAR::OverSequenceRefine(int lvl) {
-    [[maybe_unused]] auto refine_scope = m_log.Section("FC_Refine");
-    // sometimes we have I & T & c & (O_0 | O_1 | ... | O_i+1)' is UNSAT,
-    // but to output a correct witness,
-    // we need I & c & (O_0 | O_1 | ... | O_i) is UNSAT.
-    //         I & c & !P   is UNSAT.
-    // get model s of I & c & (O_0 | O_1 | ... | O_i),
-    // assert( s & T & c & (O_0 | O_1 | ... | O_i+1)' is UNSAT)
-    // add uc to O_0 ... O_i
-
-    // solver: I & c & (O_0 | O_1 | ... | O_i)
-    std::shared_ptr<SATSolver> refine_solver = std::make_shared<SATSolver>(m_model, m_settings.solver);
-    refine_solver->AddConstraints();
-    for (auto l : m_model.GetInitialState()) refine_solver->AddClause({l});
-    FrameList inv;
-    for (int i = 0; i <= lvl; ++i) {
-        inv.emplace_back(m_overSequence->FrameToFrame(i));
-    }
-    refine_solver->AddInvAsClauseK(inv, false, 0);
-
-    // if I & c & (O_0 | O_1 | ... | O_i) is SAT, get model s
-    while (true) {
-        bool refine_sat = false;
-        {
-            [[maybe_unused]] auto sat_scope = m_log.Section("SAT_BC_Refine");
-            refine_sat = refine_solver->Solve();
-        }
-        if (!refine_sat) break;
-        LOG_L(m_log, 1, "Refine OverSequence");
-        auto s = refine_solver->GetAssignment(false);
-
-        bool sat = IsReachable(lvl + 1, s.second, "SAT_BC_RefineReach");
-        assert(!sat);
-        auto uc = GetUnsatAssumption(m_transSolvers[lvl + 1], s.second);
-        for (int i = 0; i <= lvl; i++)
-            AddUnsatisfiableCore(uc, i);
-        Clause cls;
-        for (auto ci : uc) cls.emplace_back(~ci);
-        refine_solver->AddClause(cls);
-    }
 }
 
 

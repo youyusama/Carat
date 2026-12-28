@@ -70,7 +70,7 @@ class BCAR : public BaseAlg {
         explicit InnOrder(Model &model) : m(model) {}
 
         bool operator()(Lit inn1, Lit inn2) const {
-            return (m.GetInnardslvl(inn1) > m.GetInnardslvl(inn2));
+            return (m.GetInnardLevel(inn1) > m.GetInnardLevel(inn2));
         }
     } m_innOrder;
 
@@ -81,7 +81,7 @@ class BCAR : public BaseAlg {
         }
         if (m_settings.branching == 0) return;
         std::stable_sort(uc.begin(), uc.end(), m_litOrder);
-        if (m_settings.internalSignals) {
+        if (!m_model.GetInnards().empty()) {
             std::stable_sort(uc.begin(), uc.end(), m_innOrder);
         }
     }
@@ -115,8 +115,6 @@ class BCAR : public BaseAlg {
     Cube GetUnsatAssumption(std::shared_ptr<SATSolver> solver, const Cube &assumptions);
 
     std::shared_ptr<State> EnumerateStartState();
-
-    void OverSequenceRefine(int lvl);
 
     void BuildCEXTrace();
 

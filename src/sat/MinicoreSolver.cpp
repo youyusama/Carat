@@ -1,5 +1,6 @@
 #include "MinicoreSolver.h"
 #include <algorithm>
+#include <utility>
 
 namespace car {
 MinicoreSolver::MinicoreSolver(Model &m) : m_model(m) {
@@ -32,7 +33,7 @@ std::pair<Cube, Cube> MinicoreSolver::GetAssignment(bool prime) {
     Cube inputs;
     Cube latches;
     inputs.reserve(m_model.GetNumInputs());
-    latches.reserve(m_model.GetNumLatches());
+    latches.reserve(m_model.GetNumStateVars());
     for (Var i : m_model.GetModelInputs()) {
         if (value(static_cast<int>(i)) == minicore::l_True) {
             inputs.emplace_back(MkLit(i));
@@ -75,7 +76,7 @@ std::pair<Cube, Cube> MinicoreSolver::GetAssignment(bool prime) {
             }
         }
     }
-    return std::pair<Cube, Cube>(inputs, latches);
+    return {std::move(inputs), std::move(latches)};
 }
 
 

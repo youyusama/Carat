@@ -1,6 +1,7 @@
 #include "CadicalSolver.h"
 #include <algorithm>
 #include <stdexcept>
+#include <utility>
 
 namespace car {
 CadicalSolver::CadicalSolver(Model &m) : m_model(m) {
@@ -45,7 +46,7 @@ std::pair<Cube, Cube> CadicalSolver::GetAssignment(bool prime) {
     Cube inputs;
     Cube latches;
     inputs.reserve(m_model.GetNumInputs());
-    latches.reserve(m_model.GetNumLatches());
+    latches.reserve(m_model.GetNumStateVars());
     for (Var i : m_model.GetModelInputs()) {
         if (val(static_cast<int>(i)) > 0) {
             inputs.emplace_back(MkLit(i));
@@ -89,7 +90,7 @@ std::pair<Cube, Cube> CadicalSolver::GetAssignment(bool prime) {
             }
         }
     }
-    return std::pair<Cube, Cube>(inputs, latches);
+    return {std::move(inputs), std::move(latches)};
 }
 
 

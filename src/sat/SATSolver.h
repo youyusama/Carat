@@ -1,14 +1,14 @@
 #pragma once
 
-#include "CadicalSolver.h"
-#include "KissatSolver.h"
 #include "ISolver.h"
-#include "MinicoreSolver.h"
-#include "MinisatSolver.h"
 #include "Model.h"
 #include <memory>
+#include <utility>
+#include <vector>
 
 namespace car {
+
+class MinicoreSolver;
 
 class SATSolver {
   public:
@@ -57,9 +57,7 @@ class SATSolver {
     }
 
     // Unrolling can introduce variables that occur only in assumptions.
-    void EnsureMaxVar(Var id) {
-        if (auto slv = GetMinicoreSolver()) slv->EnsureMaxVar(id);
-    }
+    void EnsureMaxVar(Var id);
 
     // special interface in minicore
     // For the next Solve() only, prefer decisions that make these literals false.

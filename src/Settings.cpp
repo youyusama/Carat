@@ -127,8 +127,9 @@ bool ParseSettings(int argc, char **argv, Settings &settings) {
     app.add_flag("--rs", settings.referSkipping, "refer-skipping # i-good lemma")
         ->default_val(false);
 
-    // app.add_flag("--is", settings.internalSignals, "internal signals")
-    //     ->default_val(false);
+    app.add_flag("--is", settings.internalSignals,
+                 "Use input-independent gates in IC3, FCAR and BCAR safety cubes")
+        ->default_val(false);
 
     app.add_flag("--restart", settings.restart, "enable restart mechanism")
         ->default_val(false);
@@ -218,6 +219,16 @@ bool ParseSettings(int argc, char **argv, Settings &settings) {
             ? EqualitySelection::Earliest : EqualitySelection::Greedy;
         settings.usePhaseHints = !disablePhaseHints;
         settings.satSolveInDomain = !disableSatSolveInDomain;
+
+        if (settings.internalSignals) {
+            if ((settings.alg != MCAlgorithm::IC3 && settings.alg != MCAlgorithm::FCAR &&
+                 settings.alg != MCAlgorithm::BCAR) || !settings.wlBitblastOutputPath.empty()) {
+                throw CLI::ValidationError("--is", "requires IC3, FCAR or BCAR safety verification");
+            }
+            if (settings.solver == MCSATSolver::kissat) {
+                throw CLI::ValidationError("--is", "requires an incremental SAT solver");
+            }
+        }
 
         if (!settings.wlBitblastOutputPath.empty()) {
             if (std::filesystem::path(settings.aigFilePath).extension() !=

@@ -22,6 +22,33 @@ def main():
         if trace[2:4] != ["x0x0", "xx0"]:
             raise AssertionError(f"Unexpected original latch or input positions: {trace}")
 
+        internal = work / "internal.aag"
+        internal.write_text("aag 5 0 4 0 1 1\n2 2 0\n4 4 0\n6 10 0\n8 6 0\n8\n10 4 2\n")
+        # Only gate 8 is independent of current inputs. Gate 12 depends
+        # on the primary input through gate 10. Latch 6 has a free reset.
+        mixed = work / "mixed.aag"
+        mixed.write_text("aag 6 1 2 0 3 1\n2\n4 2 0\n6 3 6\n12\n8 7 4\n10 8 2\n12 10 4\n")
+        for alg in ("ic3", "fcar", "bcar"):
+            cmd = [args.carat, "--is", "--eq", "0", "-v", "1", "-a", alg]
+            for path, verdict in ((internal, "Safe"), (mixed, "Unsafe"), (sparse, "Unsafe")):
+                result = subprocess.run([*cmd, path], check=True, capture_output=True,
+                                        text=True, timeout=30)
+                if result.stdout.strip().splitlines()[-1] != verdict:
+                    raise AssertionError((result.args, result.stdout))
+                if path != sparse and "Primed innards: 1" not in result.stdout.splitlines():
+                    raise AssertionError("expected exactly one input-independent gate")
+
+        justice = work / "justice.aag"
+        justice.write_text("aag 3 0 2 0 1 0 0 1\n2 0 1\n4 0 1\n1\n6\n6 4 2\n")
+        for invalid in ([justice], [justice, "-a", "l2s"], [internal, "-s", "kissat"],
+                        [internal, "-a", "fcar", "-s", "kissat"],
+                        [internal, "-a", "bcar", "-s", "kissat"], [mixed, "-a", "bmc"],
+                        [mixed, "-a", "kind"], [internal, "-a", "wlbmc"]):
+            result = subprocess.run([args.carat, "--is", *invalid], capture_output=True,
+                                    text=True, timeout=30)
+            if result.returncode == 0 or "--is" not in result.stderr:
+                raise AssertionError(result.stdout + result.stderr)
+
         # Ternary simulation includes the synthetic initial-step latch in its proof.
         reset = work / "reset.aag"
         reset.write_text("aag 3 1 1 0 1 1\n2\n4 4 6\n4\n6 2 3\n")

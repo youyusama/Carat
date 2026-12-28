@@ -1,5 +1,9 @@
 #include "SATSolver.h"
-#include <algorithm>
+#include "CadicalSolver.h"
+#include "KissatSolver.h"
+#include "MinicoreSolver.h"
+#include "MinisatSolver.h"
+#include <cassert>
 
 namespace car {
 SATSolver::SATSolver(Model &model, MCSATSolver slvKind)
@@ -34,6 +38,10 @@ bool SATSolver::Solve() {
 
 bool SATSolver::Solve(const Cube &assumption) {
     return m_slv->Solve(assumption);
+}
+
+void SATSolver::EnsureMaxVar(Var id) {
+    if (auto slv = GetMinicoreSolver()) slv->EnsureMaxVar(id);
 }
 
 void SATSolver::PreferFalse(const Cube &lits) {

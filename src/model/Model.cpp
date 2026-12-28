@@ -189,6 +189,9 @@ void Model::InitializeFromAiger() {
         LOG_L(m_log, 0, "aiger has more than one justice property to check.");
         exit(0);
     }
+    if (m_settings.internalSignals && num_justice > 0) {
+        throw std::invalid_argument("--is requires a safety property");
+    }
 
     EliminateGateResets();
 
@@ -443,7 +446,7 @@ void Model::BuildCNFMapping() {
     }
     for (Lit lit : graph.constraints) mark(lit);
     mark(m_bad);
-    for (Var g : m_innardsVec) mark(MkLit(g));
+    for (const auto &g : m_innardsLevels) mark(MkLit(g.first));
 
     // Preserve variable order and reserve the last CNF variable for constant true.
     auto &raw = m_cnf.cnfToRaw;
@@ -453,24 +456,15 @@ void Model::BuildCNFMapping() {
         raw.push_back(v);
     }
     // Reserve private primed gates and the constant outside original IDs.
-    m_cnfTrueVar = static_cast<Var>(raw.size() + m_innardsVec.size());
+    m_cnfTrueVar = static_cast<Var>(raw.size() + m_innardsLevels.size());
     raw.resize(m_cnfTrueVar + 1, VAR_UNDEF);
     m_maxId = m_cnfTrueVar;
-    if (!m_innardsVec.empty()) {
-        auto levels = std::move(m_innardsLvl);
-        m_innards.clear();
-        m_innardsLvl.clear();
-        for (auto &g : m_innardsVec) {
-            m_innardsLvl[ids[g]] = levels.at(g);
-            g = ids[g];
-            m_innards.insert(g);
-        }
-    }
-
     for (Var v : graph.modelInputs) m_cnf.inputs.push_back(ids[v]);
     for (Var v : graph.modelLatches) m_cnf.latches.push_back(ids[v]);
-    for (Var v : graph.modelGates)
+    for (Var v : graph.modelGates) {
         if (ids[v]) m_cnf.gates.push_back(ids[v]);
+        if (m_innardsLevels.count(v)) m_cnf.innards.push_back(ids[v]);
+    }
     for (Var v : graph.propertyCOIInputs) {
         assert(ids[v] != VAR_UNDEF);
         m_cnf.propertyInputs.push_back(ids[v]);
@@ -525,6 +519,10 @@ void Model::CollectNextValueMapping(const std::vector<Var> &latches) {
     for (Var l : latches) {
         SetPrimeMap0(VarOf(ToCNFLit(MkLit(l))), ToCNFLit(m_circuitGraph->latchNextMap.at(l)));
     }
+
+    // BuildCNFMapping reserves the IDs immediately before TrueId() for primed innards.
+    Var id = TrueId() - m_cnf.innards.size();
+    for (Var g : m_cnf.innards) SetPrimeMap0(g, MkLit(id++));
 }
 
 
@@ -564,6 +562,19 @@ void Model::CollectCNFClauses() {
     for (const Clause &cls : m_rawClauses) {
         m_cnfClauses.emplace_back(ToCNFClause(cls));
     }
+
+    if (m_cnf.innards.empty()) return;
+    // Append the primed definitions after all current-state clauses.
+    // The last literal of each simplified DAG clause identifies its output.
+    const size_t end = m_cnfClauses.size();
+    for (size_t i = 0; i < end; ++i) {
+        if (!m_innardsLevels.count(RawVar(m_cnfClauses[i].back()))) continue;
+        Clause next = m_cnfClauses[i];
+        for (auto &l : next)
+            if (VarOf(l) != TrueId()) l = LookupPrime(l);
+        m_cnfClauses.push_back(std::move(next));
+    }
+    LOG_L(m_log, 1, "Primed innards: ", m_cnf.innards.size());
 }
 
 
@@ -656,7 +667,7 @@ void Model::BuildPreprocessingCNF() {
 
 
 void Model::BuildCNF() {
-    if (m_settings.internalSignals) CollectInnards();
+    if (m_settings.internalSignals) m_innardsLevels = m_circuitGraph->InnardsLevels();
     CollectClauses();
     SimplifyDAGClauses();
     BuildCNFMapping();
@@ -664,30 +675,13 @@ void Model::BuildCNF() {
     CollectConstraints();
     CollectNextValueMapping(m_circuitGraph->modelLatches);
     CollectCNFClauses();
-    // A frozen innard depends only on latches, other innards or constants.
-    // The last literal of each simplified DAG clause identifies its output.
-    if (!m_innards.empty()) {
-        Var id = TrueId() - m_innardsVec.size();
-        for (Var g : m_innardsVec) SetPrimeMap0(g, MkLit(id++));
-        const size_t end = m_cnfClauses.size();
-        for (size_t i = 0; i < end; ++i) {
-            if (!m_innards.count(VarOf(m_cnfClauses[i].back()))) continue;
-            Clause next = m_cnfClauses[i];
-            for (auto &l : next)
-                if (VarOf(l) != TrueId()) l = LookupPrime(l);
-            m_cnfClauses.push_back(std::move(next));
-        }
-        LOG_L(m_log, 1, "Primed innards: ", m_innards.size());
-    }
     UpdateDependencyVecDAGCNF();
     SimplifyClauses();
 }
 
 void Model::Rebuild() {
     m_cnf = {};
-    m_innards.clear();
-    m_innardsVec.clear();
-    m_innardsLvl.clear();
+    m_innardsLevels.clear();
     m_circuitGraph->bad = {m_bad};
     m_circuitGraph->CollectPropertyCOIInputs();
     BuildCNF();
@@ -819,37 +813,6 @@ Lit Model::EnsurePrimeK(Lit id, int k) {
 }
 
 
-int Model::InnardsLogiclvlDFS(Var id) {
-    auto it = m_innardsLvl.find(id);
-    if (it != m_innardsLvl.end())
-        return it->second;
-    int lvl = 0;
-    const auto &gates = m_circuitGraph->gatesMap;
-    if (auto gate = gates.find(id); gate != gates.end()) {
-        for (Lit fanin : gate->second.fanins) {
-            int fanin_lvl = InnardsLogiclvlDFS(VarOf(fanin));
-            if (fanin_lvl + 1 > lvl)
-                lvl = fanin_lvl + 1;
-        }
-    }
-    m_innardsLvl.insert(std::pair<int, int>(id, lvl));
-    return lvl;
-}
-
-
-void Model::CollectInnards() {
-    for (Var g : m_circuitGraph->modelGates) {
-        const auto &gate = m_circuitGraph->gatesMap.at(g);
-        if (std::all_of(gate.fanins.begin(), gate.fanins.end(), [&](Lit l) {
-                return IsConst(l) || m_circuitGraph->IsLatch(VarOf(l)) || m_innards.count(VarOf(l));
-            })) {
-            m_innards.insert(g);
-            m_innardsVec.push_back(g);
-            InnardsLogiclvlDFS(g);
-        }
-    }
-}
-
 void Model::SimplifyClauses() {
     if (!m_settings.cadicalSimp) return;
 
@@ -860,18 +823,14 @@ void Model::SimplifyClauses() {
     }
     // freeze variables
     for (auto v : GetModelInputs()) solver->freeze(v);
-    for (auto v : GetModelLatches()) {
+    auto freeze = [&](Var v) {
         solver->freeze(v);
         solver->freeze(static_cast<int>(VarOf(LookupPrime(MkLit(v)))));
-    }
+    };
+    for (Var v : GetModelLatches()) freeze(v);
+    for (Var v : GetInnards()) freeze(v);
     // freeze constraints
     for (Lit i : m_constraints) solver->freeze(static_cast<int>(VarOf(i)));
-    if (m_settings.internalSignals) {
-        for (Var i : m_innardsVec) {
-            solver->freeze(i);
-            solver->freeze(static_cast<int>(VarOf(LookupPrime(MkLit(i)))));
-        }
-    }
     solver->freeze(TrueId());
     solver->freeze(static_cast<int>(VarOf(GetBad())));
 
@@ -906,7 +865,7 @@ void Model::SimplifyDAGClauses() {
         simplifier.FreezeVar(VarOf(m_circuitGraph->latchNextMap.at(v)));
     }
     for (Lit i : m_circuitGraph->constraints) simplifier.FreezeVar(VarOf(i));
-    for (Var g : m_innardsVec) simplifier.FreezeVar(g);
+    for (const auto &g : m_innardsLevels) simplifier.FreezeVar(g.first);
     simplifier.FreezeVar(VarOf(m_bad));
 
     m_rawClauses = simplifier.Simplify(m_rawClauses);

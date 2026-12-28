@@ -82,6 +82,9 @@ class CircuitGraph {
 
     void CollectPropertyCOIInputs();
 
+    // Raw gate IDs with no primary input in their combinational fanin.
+    std::unordered_map<Var, int> InnardsLevels() const;
+
     Var NewInputVar();
 
     Var NewLatchVar();
