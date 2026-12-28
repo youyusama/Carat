@@ -122,6 +122,10 @@ carat_test(integration test_bitblast 120 ${python}
     "${CMAKE_CURRENT_SOURCE_DIR}/wordlevel/test_bitblast.py" ${bin})
 carat_test(integration test_ic3_invariant 180 ${python}
     "${CMAKE_CURRENT_SOURCE_DIR}/test_ic3_invariant.py" ${bin} "$<TARGET_FILE:test_ic3_invariant>")
+foreach(alg ic3 fcar)
+    carat_test(integration test_${alg}_abstraction 120 ${python}
+        "${CMAKE_CURRENT_SOURCE_DIR}/test_local_abstraction.py" ${bin} ${alg})
+endforeach()
 carat_test(integration test_package_resize 300 ${python}
     "${CMAKE_CURRENT_SOURCE_DIR}/wordlevel/test_package_resize.py" ${bin} "$<TARGET_FILE:test_resize_probe>")
 carat_test(integration test_array_simplify_flags 300 ${python}

@@ -7,10 +7,10 @@
 namespace car {
 FCAR::FCAR(Settings settings,
            Model &model,
-           Log &log) : m_settings(settings),
-                       m_model(model),
+           Log &log) : m_innOrder(model),
+                       m_settings(settings),
                        m_log(log),
-                       m_innOrder(model) {
+                       m_model(model) {
     State::num_inputs = model.GetNumInputs();
     State::num_latches = model.GetNumLatches();
     m_lastState = nullptr;
@@ -100,7 +100,11 @@ bool FCAR::Check() {
         while (start_state != nullptr) {
             LOG_L(m_log, 2, "State from StartSolver: ", CubeToStrShort(start_state->latches));
             LOG_L(m_log, 3, "State Detail: ", CubeToStr(start_state->latches));
-            working_stack.emplace(start_state, m_k - 1, true);
+            // A lifted bad cube can already meet I. Predecessors get the
+            // same level -1 check through GetNewLevel below.
+            int level = m_k - 1;
+            if (m_abstr && !m_overSequence->IsBlockedByFrame(start_state->latches, 0)) level = -1;
+            working_stack.emplace(start_state, level, true);
 
             while (!working_stack.empty()) {
                 [[maybe_unused]] auto task_scope = m_log.Section("FC_Task");
@@ -128,6 +132,13 @@ bool FCAR::Check() {
                 task.isLocated = false;
 
                 if (task.frameLevel == (m_searchFromInitSucc ? 0 : -1)) {
+                    if (m_abstr) {
+                        if (CheckAbstractCex(*task.state)) return false;
+                        // Keep concrete UCs and retry this frontier with new paths.
+                        working_stack = {};
+                        m_underSequence.Clear();
+                        break;
+                    }
                     // An innard can contradict the initial latches without a literal conflict.
                     if (!m_searchFromInitSucc && m_model.GetInnards().empty()) {
                         m_lastState = task.state;
@@ -241,11 +252,17 @@ void FCAR::Init() {
 
     CreateTransSolver(0);
 
+    if ((m_settings.abstrTrans || (m_settings.abstrConstr && !m_model.GetConstraints().empty())) &&
+        m_model.GetPropKind() == Model::PropKind::Safety) {
+        m_abstr = std::make_unique<LocalAbstr>(m_model, m_settings, m_log);
+        if (m_abstr->FullyConcrete()) m_abstr.reset();
+    }
+
     // lift
     m_liftSolver = std::make_shared<SATSolver>(m_model, m_settings.solver);
     if (m_settings.satSolveInDomain) m_liftSolver->SetSolveInDomain();
     m_liftSolver->AddTrans();
-    m_liftSolver->SetDomainCOI(m_model.GetConstraints());
+    m_liftSolver->SetDomainCOI(LiftConstraints());
 
     InitializeStartSolver();
     InitializeBadLiftSolver();
@@ -328,6 +345,21 @@ void FCAR::InitializeStartSolver() {
 }
 
 
+const Cube &FCAR::LiftConstraints() const {
+    return m_abstr ? m_abstr->GetConstraints() : m_model.GetConstraints();
+}
+
+bool FCAR::CheckAbstractCex(const State &start) {
+    const size_t previous = LiftConstraints().size();
+    if (m_abstr->CheckAndRefine(m_initialState->latches, start, m_cexTrace)) return true;
+    if (m_abstr->FullyConcrete()) m_abstr.reset();
+    if (LiftConstraints().size() != previous) {
+        m_liftSolver->SetDomainCOI(LiftConstraints());
+        m_badLiftSolver->SetDomainCOI(LiftConstraints());
+    }
+    return false;
+}
+
 void FCAR::InitializeBadLiftSolver() {
     if (m_settings.searchFromBadPred) {
         // bad predecessor lift
@@ -346,7 +378,7 @@ void FCAR::InitializeBadLiftSolver() {
         m_badLiftSolver->SetSolveInDomain();
     }
     m_badLiftSolver->AddTrans();
-    m_badLiftSolver->SetDomainCOI(m_model.GetConstraints());
+    m_badLiftSolver->SetDomainCOI(LiftConstraints());
     m_badLiftSolver->SetDomainCOI({m_model.GetBad()});
     m_shoalsLabels = m_badLiftSolver->AddShoalConstraintsAsLabels(m_shoals, m_dead);
     m_wallsLabels = m_badLiftSolver->AddWallConstraintsAsLabels(m_walls);
@@ -523,9 +555,9 @@ std::shared_ptr<State> FCAR::EnumerateStartState() {
             // (!bad' | !c' | !c)
             Clause cls;
             cls.push_back(~m_model.EnsurePrimeK(m_model.GetBad(), 1));
-            for (auto cons : m_model.GetConstraints())
+            for (auto cons : LiftConstraints())
                 cls.push_back(~m_model.EnsurePrimeK(cons, 1));
-            for (auto cons : m_model.GetConstraints())
+            for (auto cons : LiftConstraints())
                 cls.push_back(~cons);
             m_badLiftSolver->AddTempClause(cls);
 
@@ -580,7 +612,7 @@ std::shared_ptr<State> FCAR::EnumerateStartState() {
             // (!bad | !c)
             Clause cls;
             cls.push_back(~m_model.GetBad());
-            for (auto cons : m_model.GetConstraints())
+            for (auto cons : LiftConstraints())
                 cls.push_back(~cons);
             for (auto l : m_shoalsLabels) cls.push_back(~l);
             for (auto l : m_wallsLabels) cls.push_back(~l);
@@ -705,17 +737,22 @@ Lit FCAR::AddConstraintAnd(const Frame &f) {
 // @input: pair<input, latch>
 // @output: pair<input, partial latch>
 // ================================================================================
-void FCAR::GeneralizePredecessor(std::pair<Cube, Cube> &s, std::shared_ptr<State> t) {
+void FCAR::GeneralizePredecessor(std::pair<Cube, Cube> &s, const std::shared_ptr<State> &t) {
     [[maybe_unused]] auto scoped = m_log.Section("FC_GenPred");
-    Cube partial_latch = s.second;
+    Cube &partial_latch = s.second;
 
     // (!t' | !c)
     Clause cls;
     cls.reserve(t->latches.size());
     for (auto l : t->latches) {
-        cls.emplace_back(m_model.LookupPrime(~l));
+        cls.emplace_back(~m_model.LookupPrime(l));
     }
-    for (auto cons : m_model.GetConstraints()) cls.push_back(~cons);
+    if (m_abstr) m_abstr->FilterNext(cls);
+    for (auto cons : LiftConstraints()) cls.push_back(~cons);
+    if (cls.empty()) {
+        partial_latch.clear();
+        return;
+    }
     m_liftSolver->AddTempClause(cls);
     m_liftSolver->SetTempDomainCOI(cls);
     int gen_tried = 0;
@@ -738,7 +775,10 @@ void FCAR::GeneralizePredecessor(std::pair<Cube, Cube> &s, std::shared_ptr<State
         }
         assert(!res);
         Cube temp_p = GetUnsatAssumption(m_liftSolver, partial_latch);
-        if (temp_p.size() == 0) break; // happens when t->latches' are all inputs
+        if (temp_p.empty()) {
+            if (m_abstr) partial_latch.clear();
+            break;
+        }
         if (temp_p.size() >= partial_latch.size())
             break;
         else {
@@ -746,7 +786,6 @@ void FCAR::GeneralizePredecessor(std::pair<Cube, Cube> &s, std::shared_ptr<State
         }
     }
     m_liftSolver->ReleaseTempClause();
-    s.second.swap(partial_latch);
 }
 
 

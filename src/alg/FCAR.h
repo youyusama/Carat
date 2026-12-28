@@ -2,6 +2,7 @@
 
 #include "IncrAlg.h"
 #include "IncrCheckerHelpers.h"
+#include "LocalAbstr.h"
 #include "Log.h"
 #include "SATSolver.h"
 #include <memory>
@@ -50,6 +51,10 @@ class FCAR : public IncrAlg {
     void InitializeStartSolver();
 
     void InitializeBadLiftSolver();
+
+    const Cube &LiftConstraints() const;
+
+    bool CheckAbstractCex(const State &start);
 
     bool AddUnsatisfiableCore(const Cube &uc, int frameLevel, bool fromCTR = false);
 
@@ -109,7 +114,7 @@ class FCAR : public IncrAlg {
 
     int GetNewLevel(const Cube &states, int start = 0);
 
-    void GeneralizePredecessor(std::pair<Cube, Cube> &s, std::shared_ptr<State> t);
+    void GeneralizePredecessor(std::pair<Cube, Cube> &s, const std::shared_ptr<State> &t);
 
     void Generalize(Cube &uc, int frameLvl, int recLvl = 0);
 
@@ -152,6 +157,7 @@ class FCAR : public IncrAlg {
     std::vector<std::shared_ptr<SATSolver>> m_transSolvers;
     std::shared_ptr<SATSolver> m_liftSolver;
     std::shared_ptr<SATSolver> m_badLiftSolver;
+    std::unique_ptr<LocalAbstr> m_abstr;
     std::shared_ptr<SATSolver> m_invSolver;
     std::shared_ptr<SATSolver> m_startSolver;
     std::shared_ptr<Branching> m_branching;

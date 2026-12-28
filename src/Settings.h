@@ -89,6 +89,8 @@ struct Settings {
     int eq = 2;
     int eqTimeout = 600;
     bool searchFromBadPred = false;
+    bool abstrConstr = false;
+    bool abstrTrans = false;
     bool shrinkInvariant = false;
     bool detailedTimers = false;
 };

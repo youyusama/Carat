@@ -5,7 +5,6 @@
 #include <iterator>
 #include <set>
 #include <sstream>
-#include <stdexcept>
 
 namespace car {
 
@@ -427,11 +426,17 @@ void IC3::Init() {
     // create frame 0
     AddNewFrame();
 
+    if ((m_settings.abstrTrans || (m_settings.abstrConstr && !m_model.GetConstraints().empty())) &&
+        m_model.GetPropKind() == Model::PropKind::Safety) {
+        m_abstr = std::make_unique<LocalAbstr>(m_model, m_settings, m_log);
+        if (m_abstr->FullyConcrete()) m_abstr.reset();
+    }
+
     // lift
     m_liftSolver = std::make_shared<SATSolver>(m_model, m_settings.solver);
     if (m_settings.satSolveInDomain) m_liftSolver->SetSolveInDomain();
     m_liftSolver->AddTrans();
-    m_liftSolver->SetDomainCOI(m_model.GetConstraints());
+    m_liftSolver->SetDomainCOI(LiftConstraints());
 
     InitializeInitSolver();
     InitializeBadLiftSolver();
@@ -518,6 +523,10 @@ void IC3::InitializeInitSolver() {
 }
 
 
+const Cube &IC3::LiftConstraints() const {
+    return m_abstr ? m_abstr->GetConstraints() : m_model.GetConstraints();
+}
+
 void IC3::InitializeBadLiftSolver() {
     [[maybe_unused]] auto scoped = m_log.Section("IC3_InitBadLift");
     if (m_settings.searchFromBadPred) {
@@ -535,7 +544,7 @@ void IC3::InitializeBadLiftSolver() {
         m_badLiftSolver->SetSolveInDomain();
     }
     m_badLiftSolver->AddTrans();
-    m_badLiftSolver->SetDomainCOI(m_model.GetConstraints());
+    m_badLiftSolver->SetDomainCOI(LiftConstraints());
     m_badLiftSolver->SetDomainCOI({m_model.GetBad()});
     m_shoalsLabels = m_badLiftSolver->AddShoalConstraintsAsLabels(m_shoals, m_dead);
     m_wallsLabels = m_badLiftSolver->AddWallConstraintsAsLabels(m_walls);
@@ -686,6 +695,10 @@ IC3::ALLProveStatus IC3::ActiveProve(int targetLemmaId) {
             continue;
         }
 
+        // Cached abstract predecessors can outlive m_abstr. Never block a cube that meets I.
+        if ((m_settings.abstrConstr || m_settings.abstrTrans) && !InitiationCheck(ctp_cube))
+            return ALLProveStatus::Reachable;
+
         auto ctp_solver = m_transSolvers[ctp_level - 1];
         Cube ctp_cube_sorted(ctp_cube);
         OrderAssumption(ctp_cube_sorted);
@@ -781,9 +794,9 @@ std::shared_ptr<State> IC3::EnumerateStartState() {
             // (!bad' | !c' | !c)
             Clause cls;
             cls.push_back(~m_model.EnsurePrimeK(m_model.GetBad(), 1));
-            for (auto cons : m_model.GetConstraints())
+            for (auto cons : LiftConstraints())
                 cls.push_back(~m_model.EnsurePrimeK(cons, 1));
-            for (auto cons : m_model.GetConstraints())
+            for (auto cons : LiftConstraints())
                 cls.push_back(~cons);
             m_badLiftSolver->AddTempClause(cls);
 
@@ -838,7 +851,7 @@ std::shared_ptr<State> IC3::EnumerateStartState() {
             // (!bad | !c)
             Clause cls;
             cls.push_back(~m_model.GetBad());
-            for (auto cons : m_model.GetConstraints())
+            for (auto cons : LiftConstraints())
                 cls.push_back(~cons);
             for (auto l : m_shoalsLabels) cls.push_back(~l);
             for (auto l : m_wallsLabels) cls.push_back(~l);
@@ -882,13 +895,28 @@ std::shared_ptr<State> IC3::EnumerateStartState() {
     }
 }
 
+bool IC3::CheckAbstractCex() {
+    const size_t previous = LiftConstraints().size();
+    if (m_abstr->CheckAndRefine(m_initialState->latches, *m_cexStart, m_cexTrace)) return true;
+    if (m_abstr->FullyConcrete()) m_abstr.reset();
+    if (LiftConstraints().size() != previous) {
+        m_liftSolver->SetDomainCOI(LiftConstraints());
+        m_badLiftSolver->SetDomainCOI(LiftConstraints());
+    }
+    return false;
+}
+
 bool IC3::Strengthen() {
     [[maybe_unused]] auto scoped = m_log.Section("IC3_Strengthen");
     m_minUpdateLevel = m_k;
 
     while (true) {
         if (!HandleObligations()) {
-            return false;
+            if (!m_abstr || CheckAbstractCex()) return false;
+            // Keep the frames and discard the old candidate paths.
+            m_obligations.clear();
+            m_cexStart.reset();
+            continue;
         }
 
         std::shared_ptr<State> start_state = EnumerateStartState();
@@ -975,6 +1003,13 @@ bool IC3::HandleObligations() {
 
     ObligationRef ob;
     while (PopObligation(ob)) {
+        // A relaxed cube can intersect I at ANY level, even when empty.
+        // It cannot be learned as a blocking clause.
+        if (m_abstr && !InitiationCheck(ob->state->latches)) {
+            m_cexStart = ob->state;
+            return false;
+        }
+
         int subsume_lvl = GetSubsumeLevel(ob->state->latches, ob->level + 1);
         if (subsume_lvl != -1) {
             LOG_L(m_log, 2, "Obligation at level ", ob->level + 1, " depth ", ob->depth, " is subsumed at level ", subsume_lvl, ". Skipped.");
@@ -1030,7 +1065,8 @@ bool IC3::HandleObligations() {
                     continue;
                 }
 
-                LOG_L(m_log, 2, "UNSAFE: Found a path from the initial state.");
+                LOG_L(m_log, 2, m_abstr ? "Checking a candidate path from the initial state."
+                                       : "UNSAFE: Found a path from the initial state.");
                 m_cexStart = predecessor_state;
                 return false;
             }
@@ -1244,7 +1280,8 @@ void IC3::Generalize(Cube &cb, int frameLvl, int recLvl) {
 }
 
 
-void IC3::GeneralizePredecessor(const std::shared_ptr<State> &predecessorState, const std::shared_ptr<State> &successorState) {
+void IC3::GeneralizePredecessor(const std::shared_ptr<State> &predecessorState,
+                                const std::shared_ptr<State> &successorState) {
     [[maybe_unused]] auto scoped = m_log.Section("IC3_GenPred");
     LOG_L(m_log, 3, "Generalizing predecessor. Initial latch size: ", predecessorState->latches.size(), ", input size: ", predecessorState->inputs.size(), ", Successor state latch size: ", successorState->latches.size());
 
@@ -1253,8 +1290,13 @@ void IC3::GeneralizePredecessor(const std::shared_ptr<State> &predecessorState, 
     for (const auto &lit : successorState->latches) {
         succ_negation_clause.push_back(~m_model.LookupPrime(lit));
     }
-    for (auto cons : m_model.GetConstraints()) {
+    if (m_abstr) m_abstr->FilterNext(succ_negation_clause);
+    for (auto cons : LiftConstraints()) {
         succ_negation_clause.push_back(~cons);
+    }
+    if (succ_negation_clause.empty()) {
+        predecessorState->latches.clear();
+        return;
     }
     m_liftSolver->AddTempClause(succ_negation_clause);
     m_liftSolver->SetTempDomainCOI(succ_negation_clause);
@@ -1277,7 +1319,10 @@ void IC3::GeneralizePredecessor(const std::shared_ptr<State> &predecessorState, 
         auto core = GetUnsatCore(m_liftSolver, partial_latch, false);
         LOG_L(m_log, 3, "Core size: ", core.size(), ", Partial latch size: ", partial_latch.size());
 
-        if (core.size() == 0) break;
+        if (core.empty()) {
+            if (m_abstr) partial_latch.clear();
+            break;
+        }
         if (core.size() >= partial_latch.size()) {
             break;
         } else {

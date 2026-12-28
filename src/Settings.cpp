@@ -205,6 +205,9 @@ bool ParseSettings(int argc, char **argv, Settings &settings) {
     app.add_flag("--bp", settings.searchFromBadPred, "search from bad predecessor")
         ->default_val(false);
 
+    app.add_flag("--abstr-constr", settings.abstrConstr, "IC3/FCAR local constraint abstraction");
+    app.add_flag("--abstr-trans", settings.abstrTrans, "IC3/FCAR local transition abstraction");
+
     app.add_flag("--shrink-inv", settings.shrinkInvariant,
                  "Shrink IC3 invariants returned to liveness checks or written to witnesses")
         ->default_val(false);
@@ -219,6 +222,19 @@ bool ParseSettings(int argc, char **argv, Settings &settings) {
             ? EqualitySelection::Earliest : EqualitySelection::Greedy;
         settings.usePhaseHints = !disablePhaseHints;
         settings.satSolveInDomain = !disableSatSolveInDomain;
+
+        if (settings.abstrConstr || settings.abstrTrans) {
+            if ((settings.alg != MCAlgorithm::IC3 && settings.alg != MCAlgorithm::FCAR) ||
+                !settings.wlBitblastOutputPath.empty()) {
+                throw CLI::ValidationError("--abstr-constr/--abstr-trans", "requires IC3 or FCAR safety verification");
+            }
+            if (settings.internalSignals) {
+                throw CLI::ValidationError("--abstr-constr/--abstr-trans", "cannot be combined with --is");
+            }
+            if (settings.solver == MCSATSolver::kissat) {
+                throw CLI::ValidationError("--abstr-constr/--abstr-trans", "requires an incremental SAT solver");
+            }
+        }
 
         if (settings.internalSignals) {
             if ((settings.alg != MCAlgorithm::IC3 && settings.alg != MCAlgorithm::FCAR &&

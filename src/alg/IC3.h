@@ -2,6 +2,7 @@
 
 #include "IncrAlg.h"
 #include "IncrCheckerHelpers.h"
+#include "LocalAbstr.h"
 #include "Log.h"
 #include "SATSolver.h"
 #include <cstdint>
@@ -54,6 +55,10 @@ class IC3 : public IncrAlg {
 
     void InitializeBadLiftSolver();
 
+    const Cube &LiftConstraints() const;
+
+    bool CheckAbstractCex();
+
     void AddNewFrame();
 
     int AddLemma(const Cube &blockingCube, int frameLevel, bool fromCTI = false);
@@ -93,7 +98,8 @@ class IC3 : public IncrAlg {
 
     bool ExCTGBlock(const Cube &cb, int frameLvl, int recLvl, int blockLimit);
 
-    void GeneralizePredecessor(const std::shared_ptr<State> &predecessorState, const std::shared_ptr<State> &successorState);
+    void GeneralizePredecessor(const std::shared_ptr<State> &predecessorState,
+                               const std::shared_ptr<State> &successorState);
 
     // State cubes contain only latches and registered innards.
     void GetPrimed(Cube &cube) const {
@@ -152,6 +158,7 @@ class IC3 : public IncrAlg {
     Model &m_model;
     std::vector<std::shared_ptr<SATSolver>> m_transSolvers;
     std::shared_ptr<SATSolver> m_liftSolver;
+    std::unique_ptr<LocalAbstr> m_abstr;
     std::shared_ptr<SATSolver> m_initSolver;
     std::shared_ptr<SATSolver> m_startSolver;
     Cube m_startAssumptions;
