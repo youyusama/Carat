@@ -389,13 +389,41 @@ bool ReadReplay::ReplayPatchedAbstraction(Corrections &trial, const Observer &ob
 
 void ReadReplay::RefineReads(AnalysisResult &result) {
     auto retained = std::move(m_candidates); // ordered by time, then stable port identity
+    const auto restoresEndpoint = [&] {
+        ++result.trials;
+        return Repair(&retained);
+    };
+
+    // Try both halves before moving to finer blocks, so the budget also
+    // reaches late events. Each level scans the surviving events in order.
+    if (retained.size() >= 64) {
+        size_t budget = std::min<size_t>(96, retained.size() / 4);
+        std::vector<decltype(retained)::node_type> block;
+        block.reserve(retained.size() / 2);
+        for (size_t width = retained.size() / 2; width >= 2 && budget; width /= 2) {
+            auto next = retained.begin();
+            size_t remaining = retained.size();
+            while (remaining >= 2 && budget) {
+                const size_t count = std::min(width, remaining);
+                if (count == retained.size()) break; // empty repair preserves the endpoint
+                for (size_t i = 0; i < count; ++i) block.push_back(retained.extract(next++));
+                remaining -= count;
+                --budget;
+                if (restoresEndpoint()) {
+                    for (auto &event : block) retained.insert(next, std::move(event));
+                }
+                block.clear();
+            }
+        }
+    }
+
+    // Repair is not monotone. Recheck individual survivors to a fixed point.
     bool changed;
     do {
         changed = false;
         for (auto it = retained.begin(); it != retained.end();) {
             auto event = retained.extract(it++);
-            ++result.trials;
-            if (Repair(&retained))
+            if (restoresEndpoint())
                 retained.insert(std::move(event));
             else
                 changed = true;

@@ -68,6 +68,62 @@ WLTrace Blank(const ArrayAbstraction::BuildResult &build, size_t frames) {
     return trace;
 }
 
+void BlockDeletion() {
+    // Every frame reads the same zero array through a nonconstant address.
+    // A raw one matters only at the selected frames or in the optional XOR.
+    Model m(10);
+    const Id a = m.State(m.array, m.zero), index = m.Add(BTOR2_TAG_input, m.index);
+    const Id r = m.ReadAt(a, index), enabled = m.Add(BTOR2_TAG_input, m.bit);
+    const Id previous = m.State(m.bit, m.zero), compare = m.Add(BTOR2_TAG_input, m.bit);
+    const Id seen = m.State(m.bit, m.zero);
+    const Id selected = m.Add(BTOR2_TAG_and, m.bit, {r, enabled});
+    const Id different = m.Add(BTOR2_TAG_xor, m.bit, {previous, r});
+    const Id mismatch = m.Add(BTOR2_TAG_and, m.bit, {compare, different});
+    const Id hit = m.Add(BTOR2_TAG_or, m.bit, {selected, mismatch});
+    const Id bad = m.Add(BTOR2_TAG_or, m.bit, {seen, hit});
+    m.Next(a, a);
+    m.Next(previous, r);
+    m.Next(seen, bad);
+    m.Bad(bad);
+    ArrayAbstraction abs(m.ir);
+    const auto build = abs.Build(abs.InitialPrecision());
+    const Id miss = build.Ports().reads.at(abs.OriginalReads().at(r)).miss;
+    const auto run = [&](unsigned frames, const std::set<unsigned> &required, bool checkPair = false) {
+        auto trace = Blank(build, frames);
+        std::set<Target> expected;
+        for (unsigned t = 0; t < frames; ++t) {
+            auto &input = trace.steps[t].inputValues;
+            input.at(miss) = Bit(1);
+            input.at(compare) = Bit(checkPair && t == 1);
+            if (required.count(t)) {
+                input.at(enabled) = Bit(1);
+                expected.insert({a, Address::Native(index), frames - 1 - t});
+            }
+        }
+        auto result = abs.AnalyzeCounterexample(build, std::move(trace));
+        Check(result.kind == AnalysisResult::Kind::Refined, result.reason);
+        Check(result.readCorrections == frames && result.retained == required.size() &&
+                  result.batch.targets == expected && abs.ExtendPrecision(build, result.batch).has_value(),
+              "block deletion lost a required correction or failed to extend precision");
+#ifdef NDEBUG
+        constexpr size_t initial = 4;
+#else
+        constexpr size_t initial = 6; // includes the empty-repair cross-check
+#endif
+        Check(result.simulations == initial + 2 * result.trials, "read trial accounting");
+        return result.trials;
+    };
+
+    Check(run(63, {62}) == 64, "small correction set did not use the original fixed-point scan");
+    // Removing either of the first two corrections alone makes the XOR true.
+    // Removing both together still blocks the endpoint.
+    Check(run(64, {63}, true) < 16, "missed a non-monotone block deletion");
+    Check(run(129, {0, 35, 66, 128}) < 80, "scattered corrections prevented block pruning");
+    std::set<unsigned> all;
+    for (unsigned t = 0; t < 64; ++t) all.insert(t);
+    Check(run(64, all) == 80, "dense correction set exceeded the block budget or skipped a survivor");
+}
+
 void NestedReads() {
     // Design §8.5. Under correction of r2 alone its address is still 1.
     Model m;
@@ -565,6 +621,7 @@ void ExhaustiveTwoPass() {
 
 int main() {
     try {
+        BlockDeletion();
         NestedReads();
         RepairIsolation();
         FinalConstraint();
