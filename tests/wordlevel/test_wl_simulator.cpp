@@ -176,6 +176,66 @@ void CopyAndWrite() {
     Expect(sim, trace, Kind::Invalid, "wrong port sort", "interface");
 }
 
+void SharedSuccessors() {
+    Model m;
+    auto a = m.Add(BTOR2_TAG_state, 4), b = m.Add(BTOR2_TAG_state, 4);
+    auto snapshot = m.Add(BTOR2_TAG_state, 4), old = m.Add(BTOR2_TAG_state, 3);
+    auto index = m.Add(BTOR2_TAG_input, 2), data = m.Add(BTOR2_TAG_input, 3);
+    auto fork = m.Add(BTOR2_TAG_input, 1);
+    auto zero = m.Add(BTOR2_TAG_zero, 3), one = m.Add(BTOR2_TAG_one, 3);
+    m.Add(BTOR2_TAG_init, 4, {b, zero});
+    m.Add(BTOR2_TAG_init, 4, {snapshot, zero});
+    m.Add(BTOR2_TAG_init, 3, {old, zero});
+
+    // During the fork the successors need two versions of a shared write
+    // prefix and the untouched root. Other steps update a alone.
+    auto prefix = m.Add(BTOR2_TAG_write, 4, {a, index, zero});
+    auto update = m.Add(BTOR2_TAG_write, 4, {prefix, index, data});
+    auto adjacent = m.Add(BTOR2_TAG_inc, 2, {index});
+    auto branch = m.Add(BTOR2_TAG_write, 4, {prefix, adjacent, one});
+    m.Add(BTOR2_TAG_next, 4, {a, update});
+    m.Add(BTOR2_TAG_next, 4, {b, m.Add(BTOR2_TAG_ite, 4, {fork, branch, b})});
+    m.Add(BTOR2_TAG_next, 4, {snapshot, m.Add(BTOR2_TAG_ite, 4, {fork, a, snapshot})});
+    m.Add(BTOR2_TAG_next, 3, {old, m.Add(BTOR2_TAG_read, 3, {a, index})});
+    m.Bad(m.Add(BTOR2_TAG_neq, 1, {a, b}));
+
+    WLSimulator sim(m.ir);
+    WLTrace trace;
+    trace.steps.resize(5);
+    auto &initial = trace.steps.front().arrayStateValues[a];
+    initial = Array(4, 3);
+    initial.entries.push_back({BV(2, 3), BV(4, 7)});
+    for (unsigned t = 0; t < 5; ++t) {
+        auto &step = trace.steps[t];
+        step.inputValues[index] = BV(2, t % 4);
+        step.inputValues[data] = BV(4, 8 + t);
+        step.inputValues[fork] = BV(1, t == 1);
+        if (t) step.stateValues[old] = BV(4, t == 4 ? 7 : 3);
+    }
+    auto &final = trace.steps.back().arrayStateValues;
+    final[a] = Array(4, 3);
+    for (unsigned i = 0; i < 4; ++i)
+        final[a].entries.push_back({BV(2, i), BV(4, 8 + i)});
+    final[b] = Array(4, 3);
+    final[b].entries = {{BV(2, 0), BV(4, 8)}, {BV(2, 1), BV(4, 0)},
+                        {BV(2, 2), BV(4, 1)}, {BV(2, 3), BV(4, 7)}};
+    final[snapshot] = Array(4, 3);
+    final[snapshot].entries = {{BV(2, 0), BV(4, 8)}, {BV(2, 3), BV(4, 7)}};
+    Expect(sim, trace, Kind::Confirmed, "simultaneous reads, writes and retained sparse roots");
+
+    WLSimulator::SimulationOptions options;
+    options.onFrame = [&](size_t t, const WLSimulator::Frame &frame) {
+        const auto address = BV(2, t % 4);
+        const auto before = frame.ReadArray(a, address);
+        Check(frame.FindArrayDifference(a, update) == address, "write changes just one cell");
+        Check(frame.ReadArray(prefix, address).IsZero(), "cached write prefix remains intact");
+        Check(frame.ReadArray(a, address) == before, "query does not consume a cached root");
+    };
+    sim.Simulate(trace, {}, WLSimulator::MissingChoices::Reject, options);
+    final[snapshot].entries.push_back({BV(2, 1), BV(4, 9)});
+    Expect(sim, trace, Kind::Invalid, "retained snapshot rejects later write", "transition");
+}
+
 void FreeStatesAndInitialization() {
     Model m;
     auto zero = m.Add(BTOR2_TAG_zero, 3);
@@ -667,6 +727,7 @@ int main() {
         ArrayQueries();
         Equality();
         CopyAndWrite();
+        SharedSuccessors();
         FreeStatesAndInitialization();
         ScalarAndRelational();
         UnsupportedAndReuse();

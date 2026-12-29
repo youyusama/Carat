@@ -22,7 +22,7 @@ class WLSimulator::Impl {
         std::unordered_map<std::string, BitVector> entries;
     };
 
-    // Immutable sparse roots can be shared by a copy or an ite. Keep writes
+    // Copies and ite branches share read-only sparse roots. Keep writes
     // as a frame-local chain so a deep store term needs one entry per write
     // instead of copying the complete accumulated array at each intermediate.
     struct Write {
@@ -33,7 +33,7 @@ class WLSimulator::Impl {
 
     struct Value {
         BitVector bits;
-        std::shared_ptr<const ArrayStorage> array;
+        std::shared_ptr<ArrayStorage> array;
         size_t head{0}; // one-based index into m_writes, zero denotes the root
 
         static Value BV(BitVector bits) { return {std::move(bits), nullptr}; }
@@ -41,7 +41,7 @@ class WLSimulator::Impl {
             return BV(value ? BitVector::One(1) : BitVector::Zero(1));
         }
         static Value Array(ArrayStorage array) {
-            return {{}, std::make_shared<const ArrayStorage>(std::move(array))};
+            return {{}, std::make_shared<ArrayStorage>(std::move(array))};
         }
         bool IsTrue() const { return bits.Width() == 1 && bits.IsOne(); }
     };
@@ -162,19 +162,21 @@ class WLSimulator::Impl {
         return ArrayAt(*value.array, address);
     }
 
-    // No frame-local index may escape in a state value. Flatten at the
-    // boundary, or on demand for extensional equality / a full array query.
-    Value Materialize(const Value &value) const {
+    // A query copies the cached Value, keeping the original root shared.
+    // At the frame boundary a moved successor can own its root exclusively.
+    Value Materialize(Value value) const {
         if (!value.head) return value;
-        auto array = *value.array;
+        if (value.array.use_count() != 1)
+            value.array = std::make_shared<ArrayStorage>(*value.array);
         std::vector<size_t> chain;
         for (size_t i = value.head; i; i = m_writes[i - 1].previous)
             chain.push_back(i - 1);
         for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
             const auto &write = m_writes[*it];
-            array.entries[write.address] = write.data;
+            value.array->entries[write.address] = write.data;
         }
-        return Value::Array(std::move(array));
+        value.head = 0;
+        return value;
     }
 
     static void CheckArraySorts(const ArrayStorage &lhs, const ArrayStorage &rhs) {
@@ -335,11 +337,17 @@ class WLSimulator::Impl {
     }
 
     void Advance(const WLTraceStep &step, std::vector<Value> &successors) {
-        // Materialize every RHS before discarding this frame's write chains.
+        // Evaluate every successor before applying writes. Later transitions
+        // may read the original array or retain it for another write chain.
         successors.clear();
         for (const auto &transition : m_next)
-            successors.push_back(Materialize(EvalConcrete(transition.second)));
-        ClearStepCaches();
+            successors.push_back(EvalConcrete(transition.second));
+        ClearEvaluationCache();
+        if (!m_writes.empty()) {
+            for (auto &value : successors)
+                if (value.head) value = Materialize(std::move(value));
+            m_writes.clear();
+        }
         ++m_time;
         LoadTracePorts(step);
         for (int64_t id : m_freeNext)
@@ -391,7 +399,8 @@ class WLSimulator::Impl {
             Impl &self;
             ~Cleanup() {
                 self.m_options = nullptr;
-                self.ClearStepCaches();
+                self.ClearEvaluationCache();
+                self.m_writes.clear();
             }
         } cleanup{*this};
         if (m_irError) std::rethrow_exception(m_irError);
@@ -489,10 +498,10 @@ class WLSimulator::Impl {
         return {m_ir.Sort(sort.indexSort).width, width, std::move(initial), {}};
     }
 
-    void ClearStepCaches() {
+    // Advance still needs the write log after releasing the cached roots.
+    void ClearEvaluationCache() {
         m_cache.clear();
         m_active.clear();
-        m_writes.clear();
     }
 
     // Resolve only selected ite branches. A state has a same-frame dependency
