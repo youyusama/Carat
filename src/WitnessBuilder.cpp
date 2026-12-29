@@ -546,11 +546,17 @@ void WitnessBuilder::BuildKInductionWitness(int safeK) {
 
     // p2: safety plus preprocessing bridge for every valid time:
     // &_{t=0}^{n-1} (b^t -> (!Bad^t & Cons_pre^t)).
-    // p_constraints: &_{t=0}^{n-1} (b^t -> C^t).
+    // Stored history must be legal. The live inputs are still subject to
+    // the original environment constraints in both base and step checks.
     for (int t = 0; t < n; ++t) {
         unsigned safe = folded.BuildAnd(folded.Negate(clone_lit_at(bad, t)), build_preprocess_at(t));
         property_terms.push_back(folded.BuildImp(valid[t], safe));
-        property_terms.push_back(folded.BuildImp(valid[t], build_constraints_at(t)));
+        if (t < n - 1)
+            property_terms.push_back(folded.BuildImp(valid[t], build_constraints_at(t)));
+    }
+    for (unsigned i = 0; i < m_modelAig->num_constraints; ++i) {
+        const auto &constraint = m_modelAig->constraints[i];
+        aiger_add_constraint(folded.aig_ptr.get(), clone_lit_at(constraint.lit, n - 1), constraint.name);
     }
 
     // p3: initialization boundary legality,
