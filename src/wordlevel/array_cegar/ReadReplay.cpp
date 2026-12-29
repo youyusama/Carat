@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <chrono>
 #include <exception>
 #include <limits>
 #include <map>
@@ -422,6 +423,9 @@ namespace car {
 
 ArrayAbstraction::AnalysisResult ArrayAbstraction::AnalyzeCounterexample(const BuildResult &build,
                                                                          WLTrace choices, bool verbose) {
+    using Clock = std::chrono::steady_clock;
+    using Milliseconds = std::chrono::duration<double, std::milli>;
+    const auto replayStart = Clock::now();
     try {
         arrays::Replay replay{*this, build, {}, {}, {}};
         arrays::ReadReplay reads(replay, std::move(choices));
@@ -431,6 +435,7 @@ ArrayAbstraction::AnalysisResult ArrayAbstraction::AnalyzeCounterexample(const B
             result.kind = AnalysisResult::Kind::ConcreteCandidate;
             result.simulations = replay.simulations;
             result.trace = std::move(replay.concrete);
+            result.replayMs = Milliseconds(Clock::now() - replayStart).count();
             return result;
         }
         if (!reads.SimulateAbstract())
@@ -446,6 +451,8 @@ ArrayAbstraction::AnalysisResult ArrayAbstraction::AnalyzeCounterexample(const B
                                                   [](const auto &pair) { return pair.second.omega != 0; });
         const bool equalityConflict = reads.Repair(nullptr, {}, canRefineEquality);
         result.readCorrections = reads.CandidateCount();
+        const auto refineStart = Clock::now();
+        result.replayMs = Milliseconds(refineStart - replayStart).count();
         if (equalityConflict) {
             if (!canRefineEquality) throw std::logic_error("repaired endpoint has no abstract comparison");
             arrays::RefineEquality(replay, result);
@@ -453,6 +460,7 @@ ArrayAbstraction::AnalysisResult ArrayAbstraction::AnalyzeCounterexample(const B
             replay.v.clear();
             reads.RefineReads(result);
         }
+        result.refineMs = Milliseconds(Clock::now() - refineStart).count();
         result.simulations += replay.simulations;
         result.kind = AnalysisResult::Kind::Refined;
         return result;

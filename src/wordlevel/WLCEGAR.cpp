@@ -155,11 +155,16 @@ CheckResult WLCEGAR::Run() {
             auto trace = m_abstractionContext->checker->GetCexTrace();
             const auto simulationStart = Clock::now();
             m_abstractionContext->model->RestoreTrace(trace);
+            const double restoreMs = ElapsedMs(simulationStart);
+            const auto recoverStart = Clock::now();
             auto choices = RecoverChoices(trace);
+            const double recoverMs = ElapsedMs(recoverStart);
             const auto length = choices.steps.size();
             auto analysis = m_abstraction.AnalyzeCounterexample(
                 m_abstractionContext->build, std::move(choices), m_log.Verbosity() >= 2);
             LOG_L(m_log, 1, "word-level greedy: ms=", ElapsedMs(simulationStart),
+                  " restore_ms=", restoreMs, " recover_ms=", recoverMs,
+                  " replay_ms=", analysis.replayMs, " refine_ms=", analysis.refineMs,
                   " read_corrections=", analysis.readCorrections,
                   " comparison_corrections=", analysis.comparisonCorrections,
                   " retained=", analysis.retained, " trials=", analysis.trials,

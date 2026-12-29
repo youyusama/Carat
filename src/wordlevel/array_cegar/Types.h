@@ -164,6 +164,7 @@ struct AnalysisResult {
     RefinementBatch batch;
     std::string reason;
     size_t readCorrections{0}, comparisonCorrections{0}, trials{0}, retained{0}, simulations{0};
+    double replayMs{0}, refineMs{0};
     std::vector<std::string> details;
     bool verbose{false};
 };
