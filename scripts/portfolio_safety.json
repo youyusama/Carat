@@ -3,29 +3,45 @@
   "common_args": [],
   "workers": [
     {
-      "name": "0_fcar",
+      "name": "0_fcar_rs_all_property",
       "args": [
         "-a",
         "fcar",
         "--rs",
         "--all",
-        "--ctg_max_lvl",
-        "0"
+        "--solve_in_property"
       ]
     },
     {
-      "name": "1_bcar",
+      "name": "1_bcar_rs_all",
+      "args": [
+        "-a",
+        "bcar",
+        "--rs",
+        "--all"
+      ]
+    },
+    {
+      "name": "2_bcar_luby",
+      "args": [
+        "-a",
+        "bcar",
+        "--restart",
+        "--luby"
+      ]
+    },
+    {
+      "name": "3_bcar_rs_all_is",
       "args": [
         "-a",
         "bcar",
         "--rs",
         "--all",
-        "--ctg_max_lvl",
-        "0"
+        "--is"
       ]
     },
     {
-      "name": "2_kind",
+      "name": "4_kind_kissat",
       "args": [
         "-a",
         "kind",
@@ -34,83 +50,45 @@
       ]
     },
     {
-      "name": "3_ic3",
+      "name": "5_kind_minicore",
       "args": [
         "-a",
-        "ic3",
-        "--ctg_max_lvl",
-        "0"
+        "kind",
+        "-s",
+        "minicore"
       ]
     },
     {
-      "name": "4_ic3_all",
-      "args": [
-        "-a",
-        "ic3",
-        "--all",
-        "--ctg_max_lvl",
-        "0"
-      ]
-    },
-    {
-      "name": "5_ic3_ctg",
+      "name": "6_ic3_no_ctg",
       "args": [
         "-a",
         "ic3"
       ]
     },
     {
-      "name": "6_ic3_all_cadical",
+      "name": "7_ic3_ctg",
+      "args": [
+        "-a",
+        "ic3",
+        "--ctg"
+      ]
+    },
+    {
+      "name": "8_ic3_all_cadical",
       "args": [
         "-a",
         "ic3",
         "-s",
         "cadical",
-        "--all",
-        "--ctg_max_lvl",
-        "0"
+        "--all"
       ]
     },
     {
-      "name": "7_ic3_all_rs",
+      "name": "9_ic3_all_threshold4_states8",
       "args": [
         "-a",
         "ic3",
         "--all",
-        "--ctg_max_lvl",
-        "0",
-        "--rs"
-      ]
-    },
-    {
-      "name": "8_ic3_all_eq1",
-      "args": [
-        "-a",
-        "ic3",
-        "--eq",
-        "1",
-        "--all",
-        "--ctg_max_lvl",
-        "0"
-      ]
-    },
-    {
-      "name": "9_ic3_all_exctg",
-      "args": [
-        "-a",
-        "ic3",
-        "--ctg_max_blocks",
-        "3"
-      ]
-    },
-    {
-      "name": "10_ic3_all_seed",
-      "args": [
-        "-a",
-        "ic3",
-        "--all",
-        "--ctg_max_lvl",
-        "0",
         "--all_threshold",
         "4",
         "--all_max_states",
@@ -118,42 +96,41 @@
       ]
     },
     {
-      "name": "11_ic3_all_bp",
+      "name": "10_ic3_abstr_constr",
+      "args": [
+        "-a",
+        "ic3",
+        "--abstr-constr"
+      ]
+    },
+    {
+      "name": "11_ic3_abstr_constr_bp",
+      "args": [
+        "-a",
+        "ic3",
+        "--bp",
+        "--abstr-constr"
+      ]
+    },
+    {
+      "name": "12_ic3_is",
+      "args": [
+        "-a",
+        "ic3",
+        "--is"
+      ]
+    },
+    {
+      "name": "13_ic3_is_all",
       "args": [
         "-a",
         "ic3",
         "--all",
-        "--ctg_max_lvl",
-        "0",
-        "--bp"
+        "--is"
       ]
     },
     {
-      "name": "12_bmc_cadical",
-      "args": [
-        "-a",
-        "bmc",
-        "-s",
-        "cadical",
-        "-k",
-        "250"
-      ]
-    },
-    {
-      "name": "13_bmc_kissat_10",
-      "args": [
-        "-a",
-        "bmc",
-        "-s",
-        "kissat",
-        "--step",
-        "10",
-        "-k",
-        "49"
-      ]
-    },
-    {
-      "name": "14_bmc_kissat_50",
+      "name": "14_bmc_kissat_step50_k99",
       "args": [
         "-a",
         "bmc",
@@ -166,16 +143,14 @@
       ]
     },
     {
-      "name": "15_bmc_kissat_100",
+      "name": "15_bmc_minicore_k500",
       "args": [
         "-a",
         "bmc",
         "-s",
-        "kissat",
-        "--step",
-        "100",
+        "minicore",
         "-k",
-        "299"
+        "500"
       ]
     }
   ]

@@ -146,8 +146,13 @@ bool ParseSettings(int argc, char **argv, Settings &settings) {
     app.add_flag("--solve_in_property", settings.solveInProperty, "solve in property")
         ->default_val(false);
 
-    app.add_option("--ctg_max_lvl", settings.ctgMaxRecursionDepth, "CTG max recursion depth")
-        ->default_val(2);
+    bool enableCTG = false;
+    app.add_flag("--ctg", enableCTG,
+                 "Enable CTG for IC3, FCAR and BCAR (depth 2, up to 3 counterexamples, 1 block)");
+
+    app.add_option("--ctg_max_lvl", settings.ctgMaxRecursionDepth,
+                   "Maximum CTG recursion depth for IC3, FCAR and BCAR (0 disables CTG)")
+        ->capture_default_str();
 
     app.add_option("--ctg_max_ctg", settings.ctgMaxCTG, "CTG max counterexamples to generalization")
         ->default_val(3);
@@ -222,6 +227,11 @@ bool ParseSettings(int argc, char **argv, Settings &settings) {
             ? EqualitySelection::Earliest : EqualitySelection::Greedy;
         settings.usePhaseHints = !disablePhaseHints;
         settings.satSolveInDomain = !disableSatSolveInDomain;
+
+        // The other two CTG limits already default to 3 and 1. Explicit limits take precedence.
+        if (enableCTG && app.count("--ctg_max_lvl") == 0) {
+            settings.ctgMaxRecursionDepth = 2;
+        }
 
         if (settings.abstrConstr || settings.abstrTrans) {
             if ((settings.alg != MCAlgorithm::IC3 && settings.alg != MCAlgorithm::FCAR) ||

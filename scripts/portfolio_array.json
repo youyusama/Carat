@@ -6,16 +6,15 @@
       "name": "0_cegar_ic3_ctg",
       "args": [
         "-a",
-        "ic3"
+        "ic3",
+        "--ctg"
       ]
     },
     {
       "name": "1_cegar_ic3",
       "args": [
         "-a",
-        "ic3",
-        "--ctg_max_lvl",
-        "0"
+        "ic3"
       ]
     },
     {
@@ -23,9 +22,7 @@
       "args": [
         "-a",
         "ic3",
-        "--all",
-        "--ctg_max_lvl",
-        "0"
+        "--all"
       ]
     },
     {
@@ -33,6 +30,7 @@
       "args": [
         "-a",
         "fcar",
+        "--ctg",
         "--rs"
       ]
     },
@@ -41,6 +39,7 @@
       "args": [
         "-a",
         "bcar",
+        "--ctg",
         "--rs"
       ]
     },

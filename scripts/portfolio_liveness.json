@@ -8,9 +8,7 @@
         "-a",
         "l2s",
         "--sa",
-        "ic3",
-        "--ctg_max_lvl",
-        "0"
+        "ic3"
       ]
     },
     {
@@ -19,7 +17,8 @@
         "-a",
         "l2s",
         "--sa",
-        "ic3"
+        "ic3",
+        "--ctg"
       ]
     },
     {
@@ -29,9 +28,7 @@
         "l2s",
         "--sa",
         "ic3",
-        "--all",
-        "--ctg_max_lvl",
-        "0"
+        "--all"
       ]
     },
     {
@@ -41,9 +38,7 @@
         "l2s",
         "--sa",
         "fcar",
-        "--all",
-        "--ctg_max_lvl",
-        "0"
+        "--all"
       ]
     },
     {
@@ -53,9 +48,7 @@
         "l2s",
         "--sa",
         "bcar",
-        "--all",
-        "--ctg_max_lvl",
-        "0"
+        "--all"
       ]
     },
     {
@@ -87,8 +80,6 @@
         "fair",
         "--sa",
         "ic3",
-        "--ctg_max_lvl",
-        "0",
         "--shrink-inv"
       ]
     },
@@ -99,8 +90,6 @@
         "fair",
         "--sa",
         "ic3",
-        "--ctg_max_lvl",
-        "0",
         "--all",
         "--shrink-inv"
       ]
@@ -111,9 +100,7 @@
         "-a",
         "klive",
         "--sa",
-        "ic3",
-        "--ctg_max_lvl",
-        "0"
+        "ic3"
       ]
     },
     {
@@ -122,7 +109,8 @@
         "-a",
         "klive",
         "--sa",
-        "ic3"
+        "ic3",
+        "--ctg"
       ]
     },
     {
@@ -132,8 +120,6 @@
         "klive",
         "--sa",
         "ic3",
-        "--ctg_max_lvl",
-        "0",
         "--all"
       ]
     },
@@ -144,8 +130,6 @@
         "kfair",
         "--sa",
         "ic3",
-        "--ctg_max_lvl",
-        "0",
         "--shrink-inv"
       ]
     },
@@ -156,8 +140,6 @@
         "rlive",
         "--sa",
         "ic3",
-        "--ctg_max_lvl",
-        "0",
         "--pd",
         "--shrink-inv"
       ]
@@ -169,6 +151,7 @@
         "rlive",
         "--sa",
         "ic3",
+        "--ctg",
         "--pd",
         "--shrink-inv"
       ]
@@ -180,8 +163,6 @@
         "rlive",
         "--sa",
         "ic3",
-        "--ctg_max_lvl",
-        "0",
         "--all",
         "--pd",
         "--shrink-inv"

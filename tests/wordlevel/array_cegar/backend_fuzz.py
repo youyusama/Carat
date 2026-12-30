@@ -119,6 +119,8 @@ def configurations(seed, suite):
             if algo in ("bmc", "kind"):
                 args.extend(["-k", "6"])
             yield args
+            if algo in ("ic3", "fcar", "bcar"):
+                yield [*args, "--ctg"]
     else:
         algo = "ic3" if suite == "ic3-kissat" else "fcar"
         yield ["-a", algo, validate]
@@ -189,6 +191,8 @@ def main():
                 except Exception as exc:
                     raise RuntimeError(f"seed {seed}, options {args}\n{model.native()}") from exc
                 name = args[1] + ("/" + args[args.index("-s") + 1] if "-s" in args else "")
+                if "--ctg" in args:
+                    name += "/ctg"
                 counts[name, verdict] += 1
     print(f"PASS {sum(counts.values())} checks on seeds [{opts.start}, {opts.stop})")
     for (algo, verdict), n in sorted(counts.items()):

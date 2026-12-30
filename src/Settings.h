@@ -73,7 +73,7 @@ struct Settings {
     float restartGrowthRate = 1.5;
     bool restartLuby = false;
     bool solveInProperty = false;
-    int ctgMaxRecursionDepth = 2;
+    int ctgMaxRecursionDepth = 0;
     int ctgMaxCTG = 3;
     int ctgMaxBlocks = 1;
     int genMaxFail = 0;
