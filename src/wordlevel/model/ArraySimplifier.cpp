@@ -148,6 +148,54 @@ class Builder {
         intern.emplace(std::move(key), n.id);
         return n.id;
     }
+    int64_t Literal(int64_t sort, const BitVector &value) {
+        if (sort == boolean) return value.IsZero() ? -yes : yes;
+        Btor2IRNode n;
+        n.tag = BTOR2_TAG_const;
+        n.sortId = sort;
+        n.constant = value.ToBinary();
+        return Intern(std::move(n));
+    }
+    // Rewriter has already simplified the operands. Only literal values are
+    // propagated, never the initializer of a possibly changing state.
+    int64_t SimplifyScalar(const Btor2IRNode &n) {
+        const auto &[a, b, c] = n.args;
+        if (n.OperandCount() == 1) {
+            if (auto x = ir.Constant(a)) return Literal(n.sortId, WLSimulator::EvalUnary(n, *x));
+            const auto &input = ir.Node(a);
+            if (n.tag == BTOR2_TAG_slice || n.tag == BTOR2_TAG_uext || n.tag == BTOR2_TAG_sext) {
+                if (n.sortId == input.sortId) return a;
+                if (n.tag == BTOR2_TAG_slice && input.tag == BTOR2_TAG_concat) {
+                    const auto high = input.args[0], low = input.args[1];
+                    const auto lowSort = ir.Node(low).sortId;
+                    if (c == 0 && n.sortId == lowSort) return a < 0 ? -low : low;
+                    if (c == ir.Sort(lowSort).width && n.sortId == ir.Node(high).sortId)
+                        return a < 0 ? -high : high;
+                }
+            }
+            return 0;
+        }
+        if (n.OperandCount() != 2 || n.tag == BTOR2_TAG_read) return 0;
+        if (a == b) {
+            if (n.tag == BTOR2_TAG_sub || n.tag == BTOR2_TAG_xor)
+                return Literal(n.sortId, BitVector::Zero(ir.Sort(n.sortId).width));
+            if (n.tag == BTOR2_TAG_and || n.tag == BTOR2_TAG_or) return a;
+        }
+        const auto x = ir.Constant(a), y = ir.Constant(b);
+        if (x && y) return Literal(n.sortId, WLSimulator::EvalBinary(n, *x, *y));
+        if (!x && !y) return 0;
+        const auto &value = x ? *x : *y;
+        const auto literal = x ? a : b, other = x ? b : a;
+        if (value.IsZero()) {
+            if (n.tag == BTOR2_TAG_add || n.tag == BTOR2_TAG_or || n.tag == BTOR2_TAG_xor ||
+                (n.tag == BTOR2_TAG_sub && y)) return other;
+            if (n.tag == BTOR2_TAG_and || n.tag == BTOR2_TAG_mul) return literal;
+        }
+        if (n.tag == BTOR2_TAG_mul && value.IsOne()) return other;
+        if (n.tag == BTOR2_TAG_and && value.IsOnes()) return other;
+        if (n.tag == BTOR2_TAG_or && value.IsOnes()) return literal;
+        return 0;
+    }
     int64_t Make(Btor2IRNode n) {
         auto a = n.args[0], b = n.args[1], c = n.args[2];
         if (n.tag == BTOR2_TAG_neq) {
@@ -155,11 +203,9 @@ class Builder {
             return -Make(std::move(n));
         }
         if (n.sortId == boolean) {
-            if (n.tag == BTOR2_TAG_zero) return -yes;
-            if (n.tag == BTOR2_TAG_one || n.tag == BTOR2_TAG_ones) return yes;
-            if (n.tag == BTOR2_TAG_const) return BitVector::FromBinary(1, n.constant).IsZero() ? -yes : yes;
-            if (n.tag == BTOR2_TAG_constd) return BitVector::FromDecimal(1, n.constant).IsZero() ? -yes : yes;
-            if (n.tag == BTOR2_TAG_consth) return BitVector::FromHex(1, n.constant).IsZero() ? -yes : yes;
+            if (!n.nargs && n.id) {
+                if (auto value = ir.Constant(n.id)) return Literal(boolean, *value);
+            }
             if (n.tag == BTOR2_TAG_not) return -a;
             if (n.tag == BTOR2_TAG_and || n.tag == BTOR2_TAG_or) {
                 const bool conjunction = n.tag == BTOR2_TAG_and;
@@ -175,10 +221,7 @@ class Builder {
             if (Boolean(b) && b == yes && c == -yes) return a;
             if (Boolean(b) && b == -yes && c == yes) return -a;
         }
-        if (n.tag == BTOR2_TAG_read && a > 0) {
-            const auto base = ir.Node(a);
-            if (base.tag == BTOR2_TAG_write && base.args[1] == b) return base.args[2];
-        }
+        if (n.tag == BTOR2_TAG_read && a > 0) return MakeRead(std::move(n));
         if (n.tag == BTOR2_TAG_write) {
             const auto base = ir.Node(a), value = ir.Node(std::abs(c));
             if (c > 0 && value.tag == BTOR2_TAG_read && value.args[0] == a && value.args[1] == b)
@@ -204,6 +247,9 @@ class Builder {
                 n.args[0] = a; n.args[1] = b;
             }
         }
+        if (ir.Sort(n.sortId).tag == BTOR2_TAG_SORT_bitvec) {
+            if (auto simplified = SimplifyScalar(n)) return simplified;
+        }
         if (n.tag == BTOR2_TAG_and || n.tag == BTOR2_TAG_or ||
             n.tag == BTOR2_TAG_eq)
             if (n.args[0] > n.args[1]) std::swap(n.args[0], n.args[1]);
@@ -219,6 +265,37 @@ class Builder {
         int64_t result = tag == BTOR2_TAG_and ? yes : -yes;
         for (auto a : args) result = Op(tag, boolean, {result, a});
         return result;
+    }
+
+    size_t skippedWrites{0};
+    int64_t MakeRead(Btor2IRNode read) {
+        enum class Match { Same, Different, Unknown };
+        const auto address = ir.Constant(read.args[1]);
+        auto match = [&](const Btor2IRNode &write) {
+            if (write.tag != BTOR2_TAG_write) return Match::Unknown;
+            if (write.args[1] == read.args[1]) return Match::Same;
+            if (!address) return Match::Unknown;
+            const auto stored = ir.Constant(write.args[1]);
+            if (!stored) return Match::Unknown;
+            return *address == *stored ? Match::Same : Match::Different;
+        };
+        for (;;) {
+            const auto &base = ir.Node(read.args[0]);
+            if (base.tag == BTOR2_TAG_ite) {
+                const auto &left = ir.Node(base.args[1]), &right = ir.Node(base.args[2]);
+                if (match(left) == Match::Same && match(right) == Match::Same)
+                    return Op(BTOR2_TAG_ite, read.sortId, {base.args[0], left.args[2], right.args[2]});
+                break;
+            }
+            const auto hit = match(base);
+            if (hit == Match::Same) return base.args[2];
+            // Bound total work on shared write chains. Only redirect this read;
+            // other uses of the array still see every write.
+            if (hit != Match::Different || skippedWrites >= ir.Nodes().size()) break;
+            ++skippedWrites;
+            read.args[0] = base.args[0];
+        }
+        return Intern(std::move(read));
     }
 
     // Iterative substitution and hash-consing. State/port boundaries stop DAG

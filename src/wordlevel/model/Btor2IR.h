@@ -1,10 +1,13 @@
 #pragma once
 
+#include "BitVector.h"
+
 #include <btor2parser/btor2parser.h>
 
 #include <array>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -54,6 +57,8 @@ class Btor2IR {
     const Btor2IRSort &Sort(int64_t id) const;
     size_t NodeIndex(int64_t id) const;
     const Btor2IRNode &Node(int64_t id) const;
+    // Decode a BV literal, respecting the inversion of a negative reference.
+    std::optional<BitVector> Constant(int64_t id) const;
     bool HasArrays() const { return m_hasArrays; }
 
     // Check the flat BV-array subset supported by the current execution passes.

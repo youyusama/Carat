@@ -134,6 +134,59 @@ static void Algebra() {
      m.Bad(m.Eq(w,m.Write(a,m.zero,m.zero)));Compare(m,1);}
     {Model m;auto a=m.Input();m.Bad(m.Eq(m.Write(a,m.zero,m.Read(a,m.zero)),a));Compare(m,1);}
 }
+static void FixedAddresses() {
+    // A read may bypass a disjoint store, but next must still see the store.
+    {
+        Model m;
+        auto a = m.Add(BTOR2_TAG_state, m.array);
+        auto w = m.Write(a, m.zero, m.one);
+        auto next = m.Add(BTOR2_TAG_next, m.array, {a, w});
+        auto bad = m.Add(BTOR2_TAG_bad, 0, {m.Read(w, m.one)});
+        ArraySimplifier pass(m.ir);
+        const auto &ir = pass.IR();
+        Check(ir.Node(ir.Node(next).args[1]).tag == BTOR2_TAG_write, "lost shared write");
+        const auto &read = ir.Node(ir.Node(bad).args[0]);
+        Check(read.tag == BTOR2_TAG_read && read.args[0] == a, "disjoint read retained the write");
+        Compare(m, 0, 2);
+    }
+    for (bool same : {false, true}) {
+        Model m;
+        auto i = m.Add(BTOR2_TAG_input, m.bit), j = m.Add(BTOR2_TAG_input, m.bit);
+        auto c = m.Add(BTOR2_TAG_input, m.bit);
+        auto left = m.Write(m.Input(), i, m.zero), right = m.Write(m.Input(), same ? i : j, m.one);
+        auto arr = m.Add(BTOR2_TAG_ite, m.array, {c, left, right});
+        auto bad = m.Add(BTOR2_TAG_bad, 0, {m.Read(arr, i)});
+        ArraySimplifier pass(m.ir);
+        auto result = pass.IR().Node(bad).args[0];
+        Check(same ? result == -c : pass.IR().Node(result).tag == BTOR2_TAG_read,
+              "conditional store ignored a possible alias");
+        Compare(m, 0);
+    }
+    {
+        Model m;
+        auto wide = m.ir.AddSort({m.ir.FreshId(), BTOR2_TAG_SORT_bitvec, 80});
+        auto pair = m.ir.AddSort({m.ir.FreshId(), BTOR2_TAG_SORT_bitvec, 160});
+        auto array = m.ir.AddSort({m.ir.FreshId(), BTOR2_TAG_SORT_array, 0, wide, m.bit});
+        auto a = m.Add(BTOR2_TAG_input, array), x = m.Add(BTOR2_TAG_state, wide);
+        auto zero = m.Add(BTOR2_TAG_zero, wide), one = m.Add(BTOR2_TAG_one, wide);
+        m.Add(BTOR2_TAG_init, wide, {x, zero});
+        m.Add(BTOR2_TAG_next, wide, {x, one});
+        auto wrap = m.Add(BTOR2_TAG_add, wide, {-zero, one});
+        auto concat = m.Add(BTOR2_TAG_concat, pair, {one, x});
+        auto low = m.Add(BTOR2_TAG_slice, wide, {concat});
+        m.ir.MutableNode(low).args[1] = 79;
+        auto index = m.Add(BTOR2_TAG_add, wide, {low, wrap});
+        auto w = m.Add(BTOR2_TAG_write, array, {a, index, m.one});
+        auto r = m.Read(w, x);
+        auto amount = m.Add(BTOR2_TAG_constd, wide);
+        m.ir.MutableNode(amount).constant = "4294967296";
+        auto shift = m.Add(BTOR2_TAG_sll, wide, {one, amount});
+        auto bad = m.Add(BTOR2_TAG_bad, 0, {m.And(r, m.Eq(shift, zero))});
+        ArraySimplifier pass(m.ir);
+        Check(pass.IR().Constant(pass.IR().Node(bad).args[0]).value().IsOne(),
+              "wide constant folding and slice cancellation did not expose a same-address read");
+    }
+}
 static void Valid() {
     for(int variant=0;variant<5;++variant) {
         Model m;auto a=m.Input(),s=m.Add(BTOR2_TAG_state,m.array);
@@ -211,7 +264,7 @@ static void Dump(const char *source,const char *path) {
 int main(int argc,char **argv) {
     try {
         if(argc==4 && std::string(argv[1])=="--dump") {Dump(argv[2],argv[3]);return 0;}
-        Constraints(); Algebra(); Valid(); RandomConstraints(); Deep();
+        Constraints(); Algebra(); FixedAddresses(); Valid(); RandomConstraints(); Deep();
         std::cout<<"PASS "<<checks<<" simplification/reconstruction checks\n";
     } catch(const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}
 }

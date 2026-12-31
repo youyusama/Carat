@@ -594,20 +594,13 @@ class WLSimulator::Impl {
                     throw EvaluationError(node, "malformed uniform array");
                 return Value::Array(NewUniformArray(node.id, arg(0).bits));
             }
-            return Value::BV(BitVector::FromBinary(
-                NodeWidth(node.id), node.constant));
+            [[fallthrough]];
         case BTOR2_TAG_constd:
-            return Value::BV(BitVector::FromDecimal(
-                NodeWidth(node.id), node.constant));
         case BTOR2_TAG_consth:
-            return Value::BV(BitVector::FromHex(
-                NodeWidth(node.id), node.constant));
         case BTOR2_TAG_zero:
-            return Value::BV(BitVector::Zero(NodeWidth(node.id)));
         case BTOR2_TAG_one:
-            return Value::BV(BitVector::One(NodeWidth(node.id)));
         case BTOR2_TAG_ones:
-            return Value::BV(BitVector::Ones(NodeWidth(node.id)));
+            return Value::BV(m_ir.Constant(node.id).value());
         case BTOR2_TAG_read: {
             const auto &array = arg(0);
             const auto &index = arg(1);
@@ -633,41 +626,37 @@ class WLSimulator::Impl {
                 throw EvaluationError(node, "array-valued ite condition");
             return condition.IsTrue() ? arg(1) : arg(2);
         }
-        case BTOR2_TAG_slice: {
-            const Value &value = arg(0);
-            if (value.array)
-                throw EvaluationError(node, "slice of array value");
-            return Value::BV(value.bits.Slice(
-                static_cast<unsigned>(node.args[1]),
-                static_cast<unsigned>(node.args[2])));
-        }
-        case BTOR2_TAG_uext: {
-            const Value &value = arg(0);
-            return Value::BV(value.bits.ZeroExtend(
-                NodeWidth(node.id) - value.bits.Width()));
-        }
-        case BTOR2_TAG_sext: {
-            const Value &value = arg(0);
-            return Value::BV(value.bits.SignExtend(
-                NodeWidth(node.id) - value.bits.Width()));
-        }
         default: break;
         }
 
-        if (node.nargs == 1)
-            return EvalUnary(node, arg(0));
-        if (node.nargs == 2)
-            return EvalBinary(node, arg(0), arg(1));
+        if (node.OperandCount() == 1) {
+            if (arg(0).array)
+                throw EvaluationError(node, "scalar operation consumes array");
+            return Value::BV(EvalUnary(node, arg(0).bits));
+        }
+        if (node.OperandCount() == 2) {
+            const auto &lhs = arg(0), &rhs = arg(1);
+            if (lhs.array && rhs.array &&
+                (node.tag == BTOR2_TAG_eq || node.tag == BTOR2_TAG_neq)) {
+                bool equal = ArraysEqual(*Materialize(lhs).array, *Materialize(rhs).array);
+                return Value::Boolean(node.tag == BTOR2_TAG_eq ? equal : !equal);
+            }
+            if (lhs.array || rhs.array)
+                throw EvaluationError(node, "scalar operation consumes array");
+            return Value::BV(EvalBinary(node, lhs.bits, rhs.bits));
+        }
         throw EvaluationError(node, "unsupported simulator operation");
     }
 
-    Value EvalUnary(const Btor2IRNode &node, const Value &operand) const {
-        if (operand.array)
-            throw EvaluationError(node, "scalar operation consumes array");
+  public:
+    static BitVector EvalUnary(const Btor2IRNode &node, const BitVector &x) {
         auto apply = [&](BitVector::UnaryOperation operation) {
-            return Value::BV(operand.bits.Apply(operation));
+            return x.Apply(operation);
         };
         switch (node.tag) {
+        case BTOR2_TAG_slice: return x.Slice(node.args[1], node.args[2]);
+        case BTOR2_TAG_uext: return x.ZeroExtend(node.args[1]);
+        case BTOR2_TAG_sext: return x.SignExtend(node.args[1]);
         case BTOR2_TAG_not: return apply(btorsim_bv_not);
         case BTOR2_TAG_inc: return apply(btorsim_bv_inc);
         case BTOR2_TAG_dec: return apply(btorsim_bv_dec);
@@ -679,23 +668,12 @@ class WLSimulator::Impl {
         }
     }
 
-    Value EvalBinary(const Btor2IRNode &node,
-                     const Value &lhs,
-                     const Value &rhs) const {
-        if (lhs.array && rhs.array &&
-            (node.tag == BTOR2_TAG_eq || node.tag == BTOR2_TAG_neq)) {
-            bool equal = ArraysEqual(*Materialize(lhs).array, *Materialize(rhs).array);
-            return Value::Boolean(node.tag == BTOR2_TAG_eq ? equal : !equal);
-        }
-        if (lhs.array || rhs.array)
-            throw EvaluationError(node, "scalar operation consumes array");
-        const BitVector &x = lhs.bits;
-        const BitVector &y = rhs.bits;
+    static BitVector EvalBinary(const Btor2IRNode &node, const BitVector &x, const BitVector &y) {
         auto apply = [&](BitVector::BinaryOperation operation) {
-            return Value::BV(x.Apply(operation, y));
+            return x.Apply(operation, y);
         };
         auto reverse = [&](BitVector::BinaryOperation operation) {
-            return Value::BV(y.Apply(operation, x));
+            return y.Apply(operation, x);
         };
         switch (node.tag) {
         case BTOR2_TAG_add: return apply(btorsim_bv_add);
@@ -728,7 +706,7 @@ class WLSimulator::Impl {
             // btorsim narrows the shift to uint32_t. Any larger amount
             // already exceeds every representable bit-vector width.
             if (y.Width() > 32 && !y.Slice(y.Width() - 1, 32).IsZero())
-                return Value::BV(BitVector::Zero(x.Width()));
+                return BitVector::Zero(x.Width());
             return apply(btorsim_bv_sll);
         case BTOR2_TAG_srl: return apply(btorsim_bv_srl);
         case BTOR2_TAG_sra: return apply(btorsim_bv_sra);
@@ -742,14 +720,13 @@ class WLSimulator::Impl {
             const bool left = node.tag == BTOR2_TAG_rol;
             auto lo = x.Apply(btorsim_bv_sll, left ? amount : inverse);
             auto hi = x.Apply(btorsim_bv_srl, left ? inverse : amount);
-            return Value::BV(lo.Apply(btorsim_bv_or, hi));
+            return lo.Apply(btorsim_bv_or, hi);
         }
         case BTOR2_TAG_uaddo: {
             BitVector sum = x.Apply(btorsim_bv_add, y);
-            return Value::Boolean(sum.Apply(btorsim_bv_ult, x).IsOne());
+            return sum.Apply(btorsim_bv_ult, x);
         }
-        case BTOR2_TAG_usubo:
-            return Value::Boolean(x.Apply(btorsim_bv_ult, y).IsOne());
+        case BTOR2_TAG_usubo: return apply(btorsim_bv_ult);
         case BTOR2_TAG_umulo:
             return UnsignedMulOverflow(x, y);
         case BTOR2_TAG_saddo: return SignedAddOverflow(x, y);
@@ -760,46 +737,42 @@ class WLSimulator::Impl {
         }
     }
 
-    static Value SignedAddOverflow(const BitVector &x,
-                                   const BitVector &y) {
+  private:
+    static BitVector SignedAddOverflow(const BitVector &x, const BitVector &y) {
         BitVector sum = x.Apply(btorsim_bv_add, y);
         const bool sx = x.GetBit(x.Width() - 1);
         const bool sy = y.GetBit(y.Width() - 1);
         const bool sr = sum.GetBit(sum.Width() - 1);
-        return Value::Boolean(sx == sy && sr != sx);
+        return BitVector::FromUInt64(1, sx == sy && sr != sx);
     }
 
-    static Value SignedSubOverflow(const BitVector &x,
-                                   const BitVector &y) {
+    static BitVector SignedSubOverflow(const BitVector &x, const BitVector &y) {
         BitVector difference = x.Apply(btorsim_bv_sub, y);
         const bool sx = x.GetBit(x.Width() - 1);
         const bool sy = y.GetBit(y.Width() - 1);
         const bool sr = difference.GetBit(difference.Width() - 1);
-        return Value::Boolean(sx != sy && sr != sx);
+        return BitVector::FromUInt64(1, sx != sy && sr != sx);
     }
 
-    static Value SignedMulOverflow(const BitVector &x,
-                                   const BitVector &y) {
+    static BitVector SignedMulOverflow(const BitVector &x, const BitVector &y) {
         const unsigned width = x.Width();
         BitVector product = x.SignExtend(width).Apply(
             btorsim_bv_mul, y.SignExtend(width));
         BitVector low = product.Slice(width - 1, 0);
-        return Value::Boolean(product != low.SignExtend(width));
+        return BitVector::FromUInt64(1, product != low.SignExtend(width));
     }
 
-    static Value UnsignedMulOverflow(const BitVector &x,
-                                     const BitVector &y) {
+    static BitVector UnsignedMulOverflow(const BitVector &x, const BitVector &y) {
         const unsigned width = x.Width();
         BitVector product = x.ZeroExtend(width).Apply(
             btorsim_bv_mul, y.ZeroExtend(width));
-        return Value::Boolean(!product.Slice(2 * width - 1, width).IsZero());
+        return BitVector::FromUInt64(1, !product.Slice(2 * width - 1, width).IsZero());
     }
 
-    static Value SignedDivOverflow(const BitVector &x,
-                                   const BitVector &y) {
+    static BitVector SignedDivOverflow(const BitVector &x, const BitVector &y) {
         BitVector minimum = BitVector::Zero(x.Width());
         minimum.SetBit(x.Width() - 1, true);
-        return Value::Boolean(x == minimum && y.IsOnes());
+        return BitVector::FromUInt64(1, x == minimum && y.IsOnes());
     }
 
     static std::runtime_error EvaluationError(const Btor2IRNode &node,
@@ -832,6 +805,14 @@ WLSimulator::WLSimulator(const Btor2IR &ir)
     : m_impl(std::make_unique<Impl>(ir)) {}
 
 WLSimulator::~WLSimulator() = default;
+
+BitVector WLSimulator::EvalUnary(const Btor2IRNode &node, const BitVector &x) {
+    return Impl::EvalUnary(node, x);
+}
+
+BitVector WLSimulator::EvalBinary(const Btor2IRNode &node, const BitVector &x, const BitVector &y) {
+    return Impl::EvalBinary(node, x, y);
+}
 
 WLSimulator::VerificationResult
 WLSimulator::Verify(const WLTrace &trace) {

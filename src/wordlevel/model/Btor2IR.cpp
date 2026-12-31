@@ -1,5 +1,7 @@
 #include "Btor2IR.h"
 
+#include <btorsim/btorsimbv.h>
+
 #include <algorithm>
 #include <cstdlib>
 #include <limits>
@@ -49,6 +51,25 @@ size_t Btor2IR::NodeIndex(int64_t id) const {
 
 const Btor2IRNode &Btor2IR::Node(int64_t id) const {
     return m_nodes[NodeIndex(id)];
+}
+
+std::optional<BitVector> Btor2IR::Constant(int64_t id) const {
+    const auto &n = Node(id);
+    if (n.nargs || !n.sortId) return std::nullopt;
+    const auto &s = Sort(n.sortId);
+    if (s.tag != BTOR2_TAG_SORT_bitvec) return std::nullopt;
+    BitVector value;
+    switch (n.tag) {
+    case BTOR2_TAG_const: value = BitVector::FromBinary(s.width, n.constant); break;
+    case BTOR2_TAG_constd: value = BitVector::FromDecimal(s.width, n.constant); break;
+    case BTOR2_TAG_consth: value = BitVector::FromHex(s.width, n.constant); break;
+    case BTOR2_TAG_one: value = BitVector::One(s.width); break;
+    case BTOR2_TAG_ones: value = BitVector::Ones(s.width); break;
+    case BTOR2_TAG_zero: value = BitVector::Zero(s.width); break;
+    default: return std::nullopt;
+    }
+    if (id < 0) value = value.Apply(btorsim_bv_not);
+    return value;
 }
 
 Btor2IRNode &Btor2IR::MutableNode(int64_t id) {

@@ -2,8 +2,6 @@
 #include "ArrayDomain.h"
 #include "Formula.h"
 
-#include <btorsim/btorsimbv.h>
-
 #include <algorithm>
 #include <cstdlib>
 #include <limits>
@@ -223,21 +221,7 @@ uint32_t ArrayAbstraction::IndexWidth(Id group) const {
 }
 
 std::optional<BitVector> ArrayAbstraction::Constant(Id id) const {
-    const auto &n = m_ir.Node(id);
-    const auto &s = m_ir.Sort(n.sortId);
-    if (s.tag != BTOR2_TAG_SORT_bitvec) return std::nullopt;
-    BitVector value;
-    switch (n.tag) {
-    case BTOR2_TAG_const: value = BitVector::FromBinary(s.width, n.constant); break;
-    case BTOR2_TAG_constd: value = BitVector::FromDecimal(s.width, n.constant); break;
-    case BTOR2_TAG_consth: value = BitVector::FromHex(s.width, n.constant); break;
-    case BTOR2_TAG_one: value = BitVector::One(s.width); break;
-    case BTOR2_TAG_ones: value = BitVector::Ones(s.width); break;
-    case BTOR2_TAG_zero: value = BitVector::Zero(s.width); break;
-    default: return std::nullopt;
-    }
-    if (id < 0) value = value.Apply(btorsim_bv_not);
-    return value;
+    return m_ir.Constant(id);
 }
 
 Address ArrayAbstraction::OriginalAddress(Id id) const {

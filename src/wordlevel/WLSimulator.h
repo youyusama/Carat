@@ -30,6 +30,10 @@ class WLSimulator {
     explicit WLSimulator(const Btor2IR &ir);
     ~WLSimulator();
 
+    // Exact scalar semantics shared by concrete execution and constant folding.
+    static BitVector EvalUnary(const Btor2IRNode &node, const BitVector &x);
+    static BitVector EvalBinary(const Btor2IRNode &node, const BitVector &x, const BitVector &y);
+
     enum class MissingChoices { Reject, Zero };
     struct Execution {
         // Only requested BV expressions are retained, keyed by their signed IR ID.
