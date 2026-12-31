@@ -94,7 +94,8 @@ bool BitVector::IsOne() const {
 
 bool BitVector::IsOnes() const {
     assert(m_value);
-    return btorsim_bv_is_ones(m_value);
+    // Avoid the 32-bit shift in btorsim_bv_is_ones for widths such as 64.
+    return btorsim_bv_get_num_leading_ones(m_value) == Width();
 }
 
 std::string BitVector::ToBinary() const {

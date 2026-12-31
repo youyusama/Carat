@@ -724,12 +724,26 @@ class WLSimulator::Impl {
         case BTOR2_TAG_sdiv: return apply(btorsim_bv_sdiv);
         case BTOR2_TAG_srem: return apply(btorsim_bv_srem);
         case BTOR2_TAG_smod: return apply(btorsim_bv_smod);
-        case BTOR2_TAG_sll: return apply(btorsim_bv_sll);
+        case BTOR2_TAG_sll:
+            // btorsim narrows the shift to uint32_t. Any larger amount
+            // already exceeds every representable bit-vector width.
+            if (y.Width() > 32 && !y.Slice(y.Width() - 1, 32).IsZero())
+                return Value::BV(BitVector::Zero(x.Width()));
+            return apply(btorsim_bv_sll);
         case BTOR2_TAG_srl: return apply(btorsim_bv_srl);
         case BTOR2_TAG_sra: return apply(btorsim_bv_sra);
         case BTOR2_TAG_concat: return apply(btorsim_bv_concat);
-        case BTOR2_TAG_rol: return apply(btorsim_bv_rol);
-        case BTOR2_TAG_ror: return apply(btorsim_bv_ror);
+        case BTOR2_TAG_rol:
+        case BTOR2_TAG_ror: {
+            // The bundled rotation helpers leak their temporary remainder.
+            const auto width = BitVector::FromUInt64(x.Width(), x.Width());
+            const auto amount = y.Apply(btorsim_bv_urem, width);
+            const auto inverse = width.Apply(btorsim_bv_sub, amount);
+            const bool left = node.tag == BTOR2_TAG_rol;
+            auto lo = x.Apply(btorsim_bv_sll, left ? amount : inverse);
+            auto hi = x.Apply(btorsim_bv_srl, left ? inverse : amount);
+            return Value::BV(lo.Apply(btorsim_bv_or, hi));
+        }
         case BTOR2_TAG_uaddo: {
             BitVector sum = x.Apply(btorsim_bv_add, y);
             return Value::Boolean(sum.Apply(btorsim_bv_ult, x).IsOne());
