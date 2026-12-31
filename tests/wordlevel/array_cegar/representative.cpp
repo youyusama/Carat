@@ -17,13 +17,13 @@ WLSimulator::Execution CheckNormalization(ArrayAbstraction &model, const Build &
     const auto &ports = build.Ports();
     std::set<Id> observe{ports.bad, ports.guardedBad};
     std::map<Id, Id> copy;
-    const auto &selectors = raw.steps.front().stateValues;
+    const auto &initial = raw.steps.front();
     for (const auto &[group, points] : ports.points) {
         for (const auto &point : points) {
             const auto *first = &point;
             if (!build.Snapshot().full.count(group)) {
                 for (const auto &candidate : points)
-                    if (selectors.at(candidate.selector) == selectors.at(point.selector)) {
+                    if (candidate.Index(initial) == point.Index(initial)) {
                         first = &candidate;
                         break;
                     }
@@ -206,7 +206,8 @@ void Transitions(CoverageMode mode, unsigned width, bool repeat) {
         inputs.at(points.at(r)[1].cells.at(r)) = Bit(!(t % 2));
         inputs.at(points.at(single)[0].cells.at(single)) = Bit(true);
         if (full)
-            for (const auto &point : points.at(full)) inputs.at(point.cells.at(full)) = Bit((point.z + t) % 2);
+            for (const auto &point : points.at(full))
+                inputs.at(point.cells.at(full)) = Bit(point.fixed.GetBit(0) != bool(t % 2));
     }
     auto run = CheckNormalization(model, build, trace);
     const bool overlap = repeat && (mode == CoverageMode::UC || mode == CoverageMode::OC);
@@ -279,6 +280,35 @@ void Learned(CoverageMode mode) {
           "monitor trace failed confirmation");
 }
 
+void MixedPoints(CoverageMode mode) {
+    Model m(80);
+    const Id a = m.Input(m.array), i = m.Input(m.index);
+    const Id zero = m.Add(BTOR2_TAG_zero, m.index);
+    const Id fixed = m.ReadBit(a, -zero), dynamic = m.ReadBit(a, i);
+    m.Bad(m.Add(BTOR2_TAG_and, m.bit, {fixed, dynamic}));
+    ArrayAbstraction model(m.ir, {mode});
+    auto p = model.InitialPrecision();
+    p.targets.push_back({a, Address::Constant(BitVector::Ones(80)), 0});
+    p.targets.push_back({a, Address::Native(i), 0});
+    // The same address can be pinned before or after a symbolic target.
+    // Give the second cell a conflicting value. The first must win both reads.
+    for (int order = 0; order < 2; ++order) {
+        auto build = model.Build(p);
+        auto raw = Choices(build, 1);
+        auto &step = raw.steps.front();
+        const auto &points = build.Ports().points.at(a);
+        step.inputValues.at(i) = BitVector::Ones(80);
+        step.stateValues.at(points[1 - order].selector) = BitVector::Ones(80);
+        step.inputValues.at(points[0].cells.at(a)) = Bit(true);
+        Check(CheckNormalization(model, build, raw).bad.front(), "lost first matching cell");
+        auto result = model.AnalyzeCounterexample(build, raw);
+        Check(result.kind == AnalysisResult::Kind::ConcreteCandidate &&
+                  WLSimulator(m.ir).Verify(result.trace).kind == WLSimulator::VerificationKind::Confirmed,
+              "mixed point projection failed " + result.reason);
+        std::swap(p.targets[0], p.targets[1]);
+    }
+}
+
 void ReadRefinement(CoverageMode mode) {
     Model m(3);
     Id a = m.Input(m.array), i = m.Input(m.index), j = m.Input(m.index), k = m.Input(m.index);
@@ -313,6 +343,7 @@ int main() {
             for (unsigned width : {3, 80})
                 for (bool repeat : {false, true}) Transitions(mode, width, repeat);
             Learned(mode);
+            MixedPoints(mode);
             ReadRefinement(mode);
         }
         Check(inconsistent && derived, "normalization checks were vacuous");

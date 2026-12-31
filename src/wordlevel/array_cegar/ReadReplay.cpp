@@ -62,16 +62,16 @@ void KeepFreeChoices(const Btor2IR &ir, WLTrace &choices) {
     }
 }
 
-// Frozen selectors give each address one first hit for the whole trace.
+// Selectors and literals give each address one first hit for the whole trace.
 // Copy only free choices. Pointwise init/next recompute the other cells.
 void NormalizeDuplicateSlots(const Replay &replay, WLTrace &choices) {
     const auto &model = replay.abstraction;
-    const auto &initial = choices.steps.front().stateValues;
+    const auto &initial = choices.steps.front();
     for (const auto &[group, points] : replay.build.Ports().points) {
         if (points.size() < 2 || replay.build.Snapshot().full.count(group)) continue;
         std::unordered_map<std::string, const Point *> first;
         for (const auto &point : points) {
-            auto [it, added] = first.try_emplace(initial.at(point.selector).ToBinary(), &point);
+            auto [it, added] = first.try_emplace(point.Index(initial).ToBinary(), &point);
             if (added) continue;
             for (const auto &[root, cell] : point.cells) {
                 const Id representative = it->second->cells.at(root);
@@ -105,14 +105,14 @@ ArrayValue FreeArray(const Replay &replay, const WLTrace &choices, Id root, size
             throw std::runtime_error("incomplete free array in a fully expanded group");
         array.entries.reserve(points.size());
         for (const auto &point : points) {
-            assert(!point.selector && point.z == array.entries.size());
-            array.entries.push_back({BitVector::FromUInt64(width, point.z), data.at(point.cells.at(root))});
+            assert(!point.selector);
+            array.entries.push_back({point.fixed, data.at(point.cells.at(root))});
         }
         return array;
     }
     std::map<std::string, ArrayEntry> cells;
     for (const auto &point : points) {
-        const auto &index = choices.steps.front().stateValues.at(point.selector);
+        const auto &index = point.Index(choices.steps.front());
         const auto &value = data.at(point.cells.at(root));
         auto [it, added] = cells.try_emplace(index.ToBinary());
         if (added)
@@ -138,9 +138,7 @@ void CheckShadow(const Replay &replay, const WLTrace &choices, const ReplayFrame
             throw std::runtime_error("repair passes disagree at an ordinary read");
     for (const auto &[group, points] : ports.points) {
         for (const auto &point : points) {
-            const auto address = point.selector ? choices.steps.front().stateValues.at(point.selector)
-                                                : BitVector::FromUInt64(replay.abstraction.IndexWidth(group),
-                                                                        point.z);
+            const auto &address = point.Index(choices.steps.front());
             for (const auto &[root, cell] : point.cells) {
                 if (frame.Scalar(cell) != ReadAt(shadow.roots.at(root), address))
                     throw std::runtime_error("repair passes disagree at root " + std::to_string(root));
@@ -186,8 +184,8 @@ void ReadReplay::ProjectChoices() {
     R.concrete.steps.assign(m_choices.steps.size(), {});
     for (const auto &[group, points] : R.build.Ports().points) {
         auto &frozen = R.frozen[group];
-        for (const auto &point : points)
-            if (point.selector) frozen.insert(m_choices.steps.front().stateValues.at(point.selector).ToBinary());
+        if (R.build.Snapshot().full.count(group)) continue;
+        for (const auto &point : points) frozen.insert(point.Index(m_choices.steps.front()).ToBinary());
     }
     for (const auto &node : ir.Nodes()) {
         const bool input = node.tag == BTOR2_TAG_input;
@@ -329,8 +327,8 @@ void ReadReplay::SimulateWithReadCorrections(Corrections &trial) {
     };
     source.onFrame = [&](size_t t, const WLSimulator::Frame &frame) {
         // Also force reads hidden by unselected branches. Auxiliary reads
-        // have no source node but own an independent miss input just like
-        // original reads. Neither witness endpoint participates in Repair.
+        // have no source node. A miss input exists only if the read can miss.
+        // Neither witness endpoint participates in Repair.
         for (const auto &[read, binding] : ports.reads) {
             if (read.original) {
                 frame.Scalar(read.original);

@@ -170,6 +170,9 @@ void ReadTargetValues(CoverageMode mode) {
           "read targets did not keep the shortest delay per group and full-width address");
     const auto next = abs.ExtendPrecision(build, result.batch);
     Check(next && next->targets.size() == expected.size(), "deduplicated targets did not extend precision");
+    const auto refined = abs.Build(*next);
+    Check(abs.SelectorCount(refined) == 3 && !refined.Ports().reads.at(abs.OriginalReads().at(rc)).miss,
+          "a constant learned during refinement should need neither a selector nor a fallback");
 }
 
 void ReadTargetSplit(CoverageMode mode) {
@@ -185,7 +188,7 @@ void ReadTargetSplit(CoverageMode mode) {
         auto trace = Blank(build, 1);
         auto &step = trace.steps.front();
         step.inputValues.at(i) = Bit(index);
-        step.stateValues.at(build.Ports().points.at(b).front().selector) = Bit(1);
+        Check(build.Ports().points.at(b).front().fixed.IsOne(), "wrong fixed address");
         for (const auto &[read, port] : build.Ports().reads) step.inputValues.at(port.miss) = Bit(1);
         return abs.AnalyzeCounterexample(build, std::move(trace));
     };
@@ -392,7 +395,7 @@ void SupportHitToMiss() {
     auto trace = Blank(build, 1);
     const auto &ports = build.Ports();
     const auto &port = ports.reads.at(support);
-    trace.steps[0].stateValues.at(ports.points.at(b).front().selector) = Bit(1);
+    Check(ports.points.at(b).front().fixed.IsOne(), "missing fixed support cell");
     trace.steps[0].inputValues.at(ports.reads.at(abs.OriginalReads().at(r)).miss) = Bit(1);
     trace.steps[0].inputValues.at(port.miss) = Bit(1);
     Replay replay{abs, build, {}, {}, {}};

@@ -134,13 +134,11 @@ class ArrayAbstraction::Builder {
         return count;
     }
 
-    void AddPoint(Id group, Id selector, size_t z) {
+    void AddPoint(Id group, Id selector, BitVector fixed = {}) {
         auto &point = m_ports.points.at(group).emplace_back();
         point.selector = selector;
-        point.z = z;
-        Id address = selector;
-        if (!selector) address = Constant(BitVector::FromUInt64(m_owner.IndexWidth(group), z).ToBinary());
-        m_addresses[group].push_back(address);
+        point.fixed = std::move(fixed);
+        m_addresses[group].push_back(selector ? selector : Constant(point.fixed.ToBinary()));
         const Id element = SourceSort(group).elementSort;
         for (Id root : m_owner.ArrayRoots(group)) {
             // An input stays an input. A state without next keeps a free
@@ -153,11 +151,15 @@ class ArrayAbstraction::Builder {
 
     void DeclareRead(const Read &read) {
         auto &binding = m_ports.reads[read];
-        if (!Full(m_owner.ArrayGroup(read.array))) {
-            const Id element = SourceSort(read.array).elementSort;
-            ReserveBits(1, m_source.Sort(element).width);
-            binding.miss = Emit(BTOR2_TAG_input, element);
+        const Id group = m_owner.ArrayGroup(read.array);
+        if (Full(group)) return;
+        if (read.address.kind == Address::Kind::Constant) {
+            const auto &points = m_addresses.at(group);
+            if (std::find(points.begin(), points.end(), Constant(read.address.bits)) != points.end()) return;
         }
+        const Id element = SourceSort(read.array).elementSort;
+        ReserveBits(1, m_source.Sort(element).width);
+        binding.miss = Emit(BTOR2_TAG_input, element);
     }
 
     void DeclarePorts() {
@@ -182,18 +184,23 @@ class ArrayAbstraction::Builder {
             m_ports.points.at(group).reserve(count);
             m_addresses.at(group).reserve(count);
             for (Id root : m_owner.ArrayRoots(group)) m_values.at(root).reserve(count);
-            for (size_t z = 0; z < count; ++z) AddPoint(group, 0, z);
+            for (size_t z = 0; z < count; ++z)
+                AddPoint(group, 0, BitVector::FromUInt64(m_owner.IndexWidth(group), z));
         }
         for (const Target &target : m_precision.targets) {
             const Id group = target.group;
             if (Full(group)) continue;
             const auto &sort = SourceSort(group);
-            ReserveBits(1, m_owner.IndexWidth(group));
             ReserveBits(m_owner.ArrayRoots(group).size(), m_source.Sort(sort.elementSort).width);
+            if (target.address.kind == Address::Kind::Constant) {
+                AddPoint(group, 0, target.address.ConstantValue());
+                continue;
+            }
+            ReserveBits(1, m_owner.IndexWidth(group));
             const Id selector = Emit(BTOR2_TAG_state, sort.indexSort);
             m_ports.selector.emplace(target, selector);
             Next(selector, selector);
-            AddPoint(group, selector, 0);
+            AddPoint(group, selector);
         }
         for (const Pair &q : m_precision.pairs) {
             m_ports.monitor[q];
@@ -234,19 +241,28 @@ class ArrayAbstraction::Builder {
         return term.uniform ? Scalar(term.id) : m_values.at(term.id).at(i);
     }
 
-    Id ReadAt(Id group, Term term, Id address, ReadBinding &binding) {
+    Id ReadAt(Id group, Term term, Id address, ReadBinding &binding, bool fixed = false) {
         const auto &points = m_addresses.at(group);
         size_t count = points.size();
         Id result = binding.miss;
-        // In a full group the last point is an exact default for the mux.
+        // A known hit is an exact fallback. Only earlier selectors can shadow
+        // it. A dynamic read in a full group defaults to the last point.
         if (!result) {
-            if (!Full(group) || !count) throw std::logic_error("missing read fallback");
-            result = PointValue(term, --count);
+            if (fixed) {
+                count = std::find(points.begin(), points.end(), address) - points.begin();
+                if (count == points.size()) throw std::logic_error("missing fixed array point");
+            } else {
+                if (!Full(group) || !count) throw std::logic_error("missing read fallback");
+                --count;
+            }
+            result = PointValue(term, count);
         }
         // First physical hit wins for every read, including witnesses.
         // ReadReplay uses this same order to normalize duplicate selectors.
+        const auto &slots = m_ports.points.at(group);
         while (count) {
             const size_t i = --count;
+            if (fixed && !slots[i].selector) continue;
             result = Ite(Equal(address, points[i]), PointValue(term, i), result);
         }
         binding.value = result;
@@ -255,7 +271,7 @@ class ArrayAbstraction::Builder {
 
     Id BindRead(const Read &read) {
         return ReadAt(m_owner.ArrayGroup(read.array), {read.array}, AddressValue(read.address),
-                      m_ports.reads.at(read));
+                      m_ports.reads.at(read), read.address.kind == Address::Kind::Constant);
     }
 
     Id PairValue(const Pair &pair) {
@@ -268,15 +284,22 @@ class ArrayAbstraction::Builder {
         const auto &[a, b, c] = node.args;
         if (m_source.Sort(node.sortId).tag == BTOR2_TAG_SORT_array) {
             auto &values = m_values[node.id];
-            const auto &addresses = m_addresses.at(m_owner.ArrayGroup(node.id));
+            const Id group = m_owner.ArrayGroup(node.id);
+            const auto &addresses = m_addresses.at(group);
             if (addresses.empty()) return;
             values.reserve(addresses.size());
             switch (node.tag) {
             case BTOR2_TAG_write: {
                 const Id address = Scalar(b), data = Scalar(c);
                 const auto &base = m_values.at(a);
-                for (size_t i = 0; i < addresses.size(); ++i)
-                    values.push_back(Ite(Equal(addresses[i], address), data, base.at(i)));
+                const auto literal = m_owner.Constant(b);
+                const auto &points = m_ports.points.at(group);
+                for (size_t i = 0; i < addresses.size(); ++i) {
+                    if (literal && !points[i].selector)
+                        values.push_back(points[i].fixed == *literal ? data : base.at(i));
+                    else
+                        values.push_back(Ite(Equal(addresses[i], address), data, base.at(i)));
+                }
                 break;
             }
             case BTOR2_TAG_ite: {
@@ -532,7 +555,7 @@ class ArrayAbstraction::Builder {
         // insertion order rather than sorting the existing delays.
         std::map<std::pair<Id, Address>, Sequence> sequences;
         for (const Target &t : m_precision.targets) {
-            if (Full(t.group)) continue;
+            if (Full(t.group) || t.address.kind == Address::Kind::Constant) continue;
             Id hit = Equal(m_ports.selector.at(t), AddressValue(t.address));
             sequences[{t.group, t.address}].emplace_back(hit, t.delay);
         }

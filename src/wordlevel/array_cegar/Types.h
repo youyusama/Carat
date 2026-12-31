@@ -141,10 +141,13 @@ struct Monitor {
     Id signal{0}, premise{0}, history{0};
 };
 struct Point {
-    // selector is zero for a full-domain point, whose address is given by z.
+    // A point is either a frozen selector or a literal (also used by full groups).
     Id selector{0};
-    size_t z{0};
+    BitVector fixed;
     std::map<Id, Id> cells; // root -> input/state
+    const BitVector &Index(const WLTraceStep &initial) const {
+        return selector ? initial.stateValues.at(selector) : fixed;
+    }
 };
 struct Bindings {
     std::map<Id, Id> scalar; // positive source ID -> signed expression
