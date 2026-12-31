@@ -85,6 +85,7 @@ set(SRCS
     src/model/TernarySim.cpp
     src/model/SATSim.cpp
     src/model/Model.cpp
+    src/model/Stabilizer.cpp
     src/model/LocalAbstr.cpp
     src/model/DAGCNFSimplifier.cpp
     src/frontend/btor2/Btor2Frontend.cpp

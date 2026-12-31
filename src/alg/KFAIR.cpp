@@ -2,6 +2,7 @@
 
 #include "IC3.h"
 #include "FCAR.h"
+#include "Stabilizer.h"
 #include <algorithm>
 #include <unordered_set>
 
@@ -32,7 +33,17 @@ CheckResult KFAIR::Run() {
         LOG_L(m_log, 1, "KFAIR running in FAIR mode.");
     }
 
+    // Learn on the original acceptance literal, before KLive adds counters.
     auto prefix = MakeSafeChecker();
+    if (m_settings.stabilize > 0) {
+        Stabilizer learner(m_model, m_settings, m_log);
+        learner.LearnOneStep();
+        learner.Refine();
+        if (learner.Constraints().HasUnit(~m_model.GetBad())) return CheckResult::Safe;
+        std::vector<Cube> excluded;
+        learner.AppendLatchConstraints(m_globalWalls, excluded);
+        prefix->SetDead(excluded);
+    }
 
     while (true) {
         // Search for a lasso prefix.
@@ -45,6 +56,11 @@ CheckResult KFAIR::Run() {
         }
 
         auto prefix_trace = prefix->GetCexTrace();
+        // With one possible state the accepting edge already closes a loop.
+        if (m_model.GetNumLatches() == 0) {
+            m_cexTrace = std::move(prefix_trace);
+            return CheckResult::Unsafe;
+        }
         if (enable_klive) {
             if (DetectKLiveCex(prefix_trace)) {
                 LOG_L(m_log, 1, "===== CEX found in trace =====");
@@ -66,9 +82,10 @@ CheckResult KFAIR::Run() {
                 m_cexTrace = prefix_trace;
                 if (!m_cexTrace.empty()) m_cexTrace.pop_back();
                 auto loop_trace = loop->GetCexTrace();
-                for (const auto &step : loop_trace) {
-                    if (!step.first.empty()) m_cexTrace.emplace_back(step);
-                }
+                // The last state closes the loop. An empty input vector is
+                // still a transition on a circuit without primary inputs.
+                if (!loop_trace.empty()) loop_trace.pop_back();
+                m_cexTrace.insert(m_cexTrace.end(), loop_trace.begin(), loop_trace.end());
                 return CheckResult::Unsafe;
             } else {
                 FrameList new_wall = loop->GetInv();
@@ -143,14 +160,14 @@ bool KFAIR::DetectKLiveCex(const std::vector<std::pair<Cube, Cube>> &trace) {
         k_counter_last = k_counter;
         trace_to_bad.emplace_back(std::move(s_trim));
     }
-    bad_indices.push_back(static_cast<int>(states.size()) - 1);
 
     // Look for a loop in the trimmed trace that crosses a k-counter boundary.
     for (size_t i = 0; i < trace_to_bad.size(); i++) {
         for (size_t j = trace_to_bad.size(); j-- > i + 1;) {
             if (trace_to_bad[i] == trace_to_bad[j]) {
                 for (int idx : bad_indices) {
-                    if (idx >= static_cast<int>(i) && idx <= static_cast<int>(j)) {
+                    // Edge j leaves the repeated state and is not in [i, j).
+                    if (idx >= static_cast<int>(i) && idx < static_cast<int>(j)) {
                         m_cexTrace.assign(trace.begin(), trace.begin() + static_cast<std::ptrdiff_t>(j));
                         return true;
                     }

@@ -60,6 +60,7 @@ struct Settings {
     MCAlgorithm safetyBaseAlg = MCAlgorithm::IC3;
     int shoalUnroll = 1;
     bool rlivePruneDead = false;
+    int stabilize = 16;
     int bmcK = -1;
     bool bmcCnf = false;
     std::string bmcCnfDir = "";

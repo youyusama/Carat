@@ -88,6 +88,9 @@ bool ParseSettings(int argc, char **argv, Settings &settings) {
 
     app.add_flag("--pd,--rlive-prune-dead", settings.rlivePruneDead, "prune dead states in rlive")
         ->default_val(false);
+    app.add_option("--stabilize", settings.stabilize,
+                   "Maximum stabilizing window for rlive, klive, fair and kfair (0 disables)")
+        ->check(CLI::NonNegativeNumber)->capture_default_str();
 
     app.add_option("-s", settings.solver, "Main SAT Solver")
         ->transform(CLI::CheckedTransformer(
@@ -295,6 +298,9 @@ bool ParseSettings(int argc, char **argv, Settings &settings) {
             throw CLI::ValidationError(
                 "--sa",
                 "rlive, klive, fair, and kfair require 'fcar' or 'ic3'");
+        }
+        if (requires_incremental_safety_checker && settings.stabilize > 0 && settings.searchFromBadPred) {
+            throw CLI::ValidationError("--bp", "predecessor search cannot apply stabilizing constraints");
         }
 
         if (settings.bmcCnf) {

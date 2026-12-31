@@ -2,6 +2,7 @@
 
 #include "FCAR.h"
 #include "IC3.h"
+#include "Stabilizer.h"
 #include <algorithm>
 
 namespace car {
@@ -26,16 +27,46 @@ CheckResult RLive::Run() {
         LOG_L(m_log, 0, "rlive only supports liveness properties.");
         return CheckResult::Unknown;
     }
+    std::unique_ptr<Stabilizer> learner;
+    if (m_settings.stabilize > 0) {
+        learner = std::make_unique<Stabilizer>(m_model, m_settings, m_log);
+        learner->LearnOneStep();
+        if (learner->Constraints().HasUnit(~m_model.GetBad())) return CheckResult::Safe;
+    }
+
+    size_t backtracks = 0;
     while (CheckReachable(Cube())) {
         auto trace = m_safeChecker->GetCexTrace();
+        // With one possible state the accepting edge already closes a loop.
+        if (m_model.GetNumLatches() == 0) {
+            m_cexTrace = std::move(trace);
+            return CheckResult::Unsafe;
+        }
         Cube t = trace.back().second;
         m_badStack.emplace_back(t);
         m_traceStack.emplace_back(std::move(trace));
 
         while (!m_badStack.empty()) {
+            // Let short counterexamples finish before strengthening the target.
+            if (learner && (backtracks >= 4 || m_badStack.size() >= 128)) {
+                learner->Refine(m_globalShoals, m_globalDead);
+                if (learner->Constraints().HasUnit(~m_model.GetBad())) return CheckResult::Safe;
+                // Restrict accepting edges only. Keep the new successor
+                // exclusions out of the ordinary dead-state solver.
+                learner->AppendLatchConstraints(m_globalWalls, m_globalDead);
+                learner.reset();
+                if (!m_globalWalls.empty()) {
+                    // Keep the global exclusions, but do not splice traces
+                    // obtained under different target constraints.
+                    m_badStack.clear();
+                    m_traceStack.clear();
+                    break;
+                }
+            }
             Cube s = m_badStack.back();
 
             if (PruneDead(s)) {
+                ++backtracks;
                 m_badStack.pop_back();
                 if (!m_traceStack.empty()) m_traceStack.pop_back();
                 continue;
@@ -61,6 +92,7 @@ CheckResult RLive::Run() {
                 m_traceStack.emplace_back(std::move(new_trace));
             } else {
                 FrameList new_shoal = m_safeChecker->GetInv();
+                ++backtracks;
                 if (!new_shoal.empty()) {
                     m_globalShoals.emplace_back(new_shoal);
                     m_pdSolver->AddInvAsClauseK(new_shoal, true, 1);
@@ -123,6 +155,7 @@ bool RLive::CheckReachable(const Cube &s) {
     }
     m_safeChecker->SetShoals(m_globalShoals);
     m_safeChecker->SetDead(m_globalDead);
+    m_safeChecker->SetWalls(m_globalWalls);
 
     // m_log.SetVerbosity(1);
     CheckResult res = m_safeChecker->Run();

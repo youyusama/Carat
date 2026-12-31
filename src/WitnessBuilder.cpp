@@ -192,6 +192,9 @@ bool WitnessBuilder::WriteWitness() {
 
 bool WitnessBuilder::WriteCounterexample(std::vector<std::pair<Cube, Cube>> trace) {
     m_model->RestoreTrace(trace);
+    // TODO: For justice witnesses, replay the prefix on the original AIG and
+    // repeat the loop inputs until the full latch vector repeats at a loop
+    // boundary. Latches outside the COI can change the period (AIGER 1.9, Section 6).
     return WriteAigerCounterexample(trace);
 }
 

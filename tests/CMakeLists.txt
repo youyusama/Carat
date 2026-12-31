@@ -85,6 +85,9 @@ endforeach()
 add_executable(test_ic3_invariant test_ic3_invariant.cpp)
 target_compile_options(test_ic3_invariant PRIVATE -fno-access-control)
 target_link_libraries(test_ic3_invariant PRIVATE carat_core)
+add_executable(test_stabilizer test_stabilizer.cpp)
+target_compile_options(test_stabilizer PRIVATE -fno-access-control)
+target_link_libraries(test_stabilizer PRIVATE carat_core)
 add_executable(test_memory_bmc_batches wordlevel/test_memory_bmc_batches.cpp)
 target_link_libraries(test_memory_bmc_batches PRIVATE carat_core)
 # The EMM fixture includes MemoryBMC.cpp to inspect its private CNF encoder.
@@ -103,8 +106,9 @@ add_executable(test_resize_probe ${resize}/probe.cpp)
 target_link_libraries(test_resize_restore PRIVATE carat_core)
 target_link_libraries(test_resize_probe PRIVATE carat_core)
 
-carat_suite(check-integration integration carat test_array_precision test_array_simplify_ir
+carat_suite(check-integration integration carat test_stabilizer test_array_precision test_array_simplify_ir
     test_resize_restore test_resize_probe test_ic3_invariant test_memory_bmc_batches test_emm_encoding)
+carat_test(integration test_stabilizer 120 test_stabilizer)
 carat_test(integration test_memory_bmc_batches 120 test_memory_bmc_batches)
 carat_test(integration test_emm_encoding 120 test_emm_encoding)
 carat_test(integration test_array_precision 120 test_array_precision

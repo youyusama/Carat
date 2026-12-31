@@ -30,7 +30,9 @@ class RLive : public BaseAlg {
     Log &m_log;
 
     std::vector<FrameList> m_globalShoals;
+    // Dead states and, after refinement, violations of fixed latch values.
     std::vector<Cube> m_globalDead;
+    std::vector<FrameList> m_globalWalls;
     std::vector<Cube> m_badStack;
     std::vector<std::vector<std::pair<Cube, Cube>>> m_traceStack;
     std::vector<std::pair<Cube, Cube>> m_cexTrace;
