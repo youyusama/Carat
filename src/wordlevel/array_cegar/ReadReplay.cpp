@@ -430,15 +430,31 @@ void ReadReplay::RefineReads(AnalysisResult &result) {
         }
     } while (changed);
     result.retained = retained.size();
+
+    // Frozen selectors cover the same value across the whole group and trace.
+    // Group only on the original endpoint, before any read corrections.
+    struct Candidate {
+        const Read *read{nullptr};
+        size_t time{0};
+        BitVector value;
+    };
+    std::map<std::pair<Id, std::string>, Candidate> candidates;
     for (const auto &[t, read] : retained) {
         const Id group = m_replay.abstraction.ArrayGroup(read.array);
-        // This branch requests misses on the original endpoint, even if a
-        // trial reached a different address after an upstream correction.
-        const bool missed = m_replay.RequestSlotOnMiss(result.batch, group, read.address, t,
-                                                       OriginalValue(read.address, t));
+        auto value = OriginalValue(read.address, t);
+        auto &best = candidates[{group, value.ToBinary()}];
+        // In time/port order the last event minimizes delay, unless a
+        // constant has already fixed it at zero.
+        if (!best.read || best.read->address.kind != Address::Kind::Constant)
+            best = {&read, t, std::move(value)};
+    }
+    for (const auto &[key, candidate] : candidates) {
+        const Id group = key.first;
+        const auto &[read, t, value] = candidate;
+        const bool missed = m_replay.RequestSlotOnMiss(result.batch, group, read->address, t, value);
         if (missed && result.verbose) {
             result.details.push_back("read at frame " + std::to_string(t) + " array=" +
-                                     std::to_string(read.array) + " group=" + std::to_string(group));
+                                     std::to_string(read->array) + " group=" + std::to_string(group));
         }
     }
     if (result.batch.targets.empty())

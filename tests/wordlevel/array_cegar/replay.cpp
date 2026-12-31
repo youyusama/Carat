@@ -69,7 +69,7 @@ WLTrace Blank(const ArrayAbstraction::BuildResult &build, size_t frames) {
 }
 
 void BlockDeletion() {
-    // Every frame reads the same zero array through a nonconstant address.
+    // Use distinct addresses so each surviving frame still has its own target.
     // A raw one matters only at the selected frames or in the optional XOR.
     Model m(10);
     const Id a = m.State(m.array, m.zero), index = m.Add(BTOR2_TAG_input, m.index);
@@ -93,6 +93,7 @@ void BlockDeletion() {
         std::set<Target> expected;
         for (unsigned t = 0; t < frames; ++t) {
             auto &input = trace.steps[t].inputValues;
+            input.at(index) = BitVector::FromUInt64(10, t);
             input.at(miss) = Bit(1);
             input.at(compare) = Bit(checkPair && t == 1);
             if (required.count(t)) {
@@ -122,6 +123,87 @@ void BlockDeletion() {
     std::set<unsigned> all;
     for (unsigned t = 0; t < 64; ++t) all.insert(t);
     Check(run(64, all) == 80, "dense correction set exceeded the block budget or skipped a survivor");
+}
+
+void ReadTargetValues(CoverageMode mode) {
+    // Every raw one must be corrected to clear the accumulated bad bit.
+    Model m(80);
+    const Id a = m.State(m.array, m.zero), copy = m.State(m.array, a), b = m.State(m.array, m.zero);
+    const Id i = m.Add(BTOR2_TAG_input, m.index), j = m.Add(BTOR2_TAG_input, m.index);
+    const Id ri = m.ReadAt(a, i), rj = m.ReadAt(copy, j), rb = m.ReadAt(b, i);
+    const Id rc = m.ReadAt(a, m.Add(BTOR2_TAG_zero, m.index));
+    const Id seen = m.State(m.bit, m.zero);
+    Id bad = seen;
+    for (Id r : {ri, rj, rb, rc}) bad = m.Add(BTOR2_TAG_or, m.bit, {bad, r});
+    m.Next(a, a);
+    m.Next(copy, a);
+    m.Next(b, b);
+    m.Next(seen, bad);
+    m.Bad(bad);
+
+    ArrayAbstraction abs(m.ir, {mode});
+    const auto build = abs.Build(abs.InitialPrecision());
+    auto trace = Blank(build, 5);
+    const auto miss = [&](size_t t, Id r) {
+        trace.steps[t].inputValues.at(build.Ports().reads.at(abs.OriginalReads().at(r)).miss) = Bit(1);
+    };
+    const auto low = BitVector::One(80);
+    auto high = low;
+    high.SetBit(79, true);
+    trace.steps[0].inputValues.at(i) = low;
+    trace.steps[1].inputValues.at(j) = low;
+    trace.steps[1].inputValues.at(i) = high;
+    trace.steps[2].inputValues.at(i) = high;
+    miss(0, ri);
+    miss(1, rj); // same group and low address, shorter delay
+    miss(1, ri);
+    miss(2, ri); // same port and high address, shorter delay
+    miss(2, rb); // independent group at the same high address
+    miss(0, rc);
+    miss(3, rj); // j is zero here, but the constant already has delay zero
+
+    const auto result = abs.AnalyzeCounterexample(build, std::move(trace));
+    Check(result.kind == AnalysisResult::Kind::Refined, result.reason);
+    const std::set<Target> expected{{a, Address::Native(j), 3}, {a, Address::Native(i), 2},
+                                    {b, Address::Native(i), 2}, {a, Address::Constant(BitVector::Zero(80)), 0}};
+    Check(result.retained == 7 && result.batch.targets == expected,
+          "read targets did not keep the shortest delay per group and full-width address");
+    const auto next = abs.ExtendPrecision(build, result.batch);
+    Check(next && next->targets.size() == expected.size(), "deduplicated targets did not extend precision");
+}
+
+void ReadTargetSplit(CoverageMode mode) {
+    Model m;
+    const Id a = m.State(m.array, m.zero), b = m.State(m.array, m.zero);
+    const Id i = m.Add(BTOR2_TAG_input, m.index), j = m.Add(BTOR2_TAG_input, m.index);
+    const Id ri = m.ReadAt(a, i), rj = m.ReadAt(a, j), nested = m.ReadAt(b, ri);
+    m.Bad(m.Add(BTOR2_TAG_or, m.bit, {m.Add(BTOR2_TAG_or, m.bit, {ri, rj}), nested}));
+    ArrayAbstraction abs(m.ir, {mode});
+    auto precision = abs.InitialPrecision();
+    precision.targets.push_back({b, Address::Constant(Bit(1)), 0});
+    const auto analyze = [&](const ArrayAbstraction::BuildResult &build, unsigned index) {
+        auto trace = Blank(build, 1);
+        auto &step = trace.steps.front();
+        step.inputValues.at(i) = Bit(index);
+        step.stateValues.at(build.Ports().points.at(b).front().selector) = Bit(1);
+        for (const auto &[read, port] : build.Ports().reads) step.inputValues.at(port.miss) = Bit(1);
+        return abs.AnalyzeCounterexample(build, std::move(trace));
+    };
+
+    // b[ri] hits 1 on the original trace and misses 0 after correcting ri.
+    // The two a reads tie at zero. Stable port order selects the last one.
+    const auto first = abs.Build(precision);
+    const auto same = analyze(first, 0);
+    Check(same.kind == AnalysisResult::Kind::Refined, same.reason);
+    Check(same.retained == 3 && same.batch.targets == std::set<Target>{{a, Address::Native(j), 0}},
+          "unstable tie or target requested for a hit on the original endpoint");
+    const auto second = abs.Build(abs.ExtendPrecision(first, same.batch).value());
+    const auto split = analyze(second, 1);
+    Check(split.kind == AnalysisResult::Kind::Refined, split.reason);
+    Check(split.retained == 2 && split.batch.targets == std::set<Target>{{a, Address::Native(i), 0}},
+          "the earlier alias prevented refinement after the addresses separated");
+    const auto next = abs.ExtendPrecision(second, split.batch);
+    Check(next && next->targets.size() == 3, "refining the split address discarded an old target");
 }
 
 void NestedReads() {
@@ -622,6 +704,10 @@ void ExhaustiveTwoPass() {
 int main() {
     try {
         BlockDeletion();
+        for (auto mode : {CoverageMode::DC, CoverageMode::GC, CoverageMode::UC, CoverageMode::OC}) {
+            ReadTargetValues(mode);
+            ReadTargetSplit(mode);
+        }
         NestedReads();
         RepairIsolation();
         FinalConstraint();
