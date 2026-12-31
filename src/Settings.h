@@ -52,6 +52,7 @@ struct Settings {
     EqualitySelection wlEqualitySelection = EqualitySelection::Greedy;
     bool wlNoArrayLemmas = false;
     bool wlNoEarlyExpand = false;
+    bool wlNoInitialConstantSlots = false;
     std::string wlBitblastOutputPath = "";
 
     MCSATSolver solver = MCSATSolver::minicore;

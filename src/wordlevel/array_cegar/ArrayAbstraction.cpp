@@ -237,6 +237,47 @@ Read ArrayAbstraction::RootRead(Id root, const Address &address) const {
 ArrayAbstraction::Precision ArrayAbstraction::InitialPrecision() const {
     Precision p;
     p.pairs = m_initialPairs;
+    if (!m_options.initialConstantSlots) return p;
+
+    // A point replicates every root and visits every array term in its group.
+    // Bound only the speculative first build: large constant write chains can
+    // otherwise cost quadratic space and time. Refinement remains unrestricted.
+    size_t remainingBits = 16 * 1024;   // index literals and root cells
+    size_t remainingVisits = 64 * 1024; // pointwise translations
+    std::map<Id, size_t> visits;
+    for (const auto &[id, group] : m_groups) ++visits[group];
+    for (const auto &[id, read] : m_reads) ++visits[ArrayGroup(read.array)];
+    for (const auto &q : m_initialPairs) visits[q.group] += 3; // comparison and two witness reads
+
+    // m_native indexes ordinary read and write operands by canonical group.
+    // Deduplicate by bit pattern, including signed references and literal aliases.
+    for (const auto &[group, roots] : m_roots) {
+        const auto width = IndexWidth(group);
+        const auto element = m_ir.Sort(m_ir.Node(group).sortId).elementSort;
+        const auto dataWidth = m_ir.Sort(element).width;
+        if (width > remainingBits || roots.size() > (remainingBits - width) / dataWidth) continue;
+        const size_t bits = width + roots.size() * dataWidth;
+        const size_t perPoint = visits.at(group);
+        const size_t limit = std::min(remainingBits / bits, remainingVisits / perPoint);
+        if (!limit) continue;
+        std::set<Address> fixed;
+        auto it = m_native.lower_bound({group, std::numeric_limits<Id>::min()});
+        for (; it != m_native.end() && it->first == group && fixed.size() <= limit; ++it)
+            if (auto value = Constant(it->second)) fixed.insert(Address::Constant(*value));
+        if (fixed.empty() || fixed.size() > limit) continue;
+
+        const bool full = m_options.earlyExpand && width < std::numeric_limits<size_t>::digits &&
+                          EarlyExpand(fixed.size(), width);
+        const size_t count = full ? size_t{1} << width : fixed.size();
+        if (count > limit) continue;
+        remainingBits -= count * bits;
+        remainingVisits -= count * perPoint;
+        if (full) {
+            p.full.insert(group);
+        } else {
+            for (const auto &address : fixed) p.targets.push_back({group, address, 0});
+        }
+    }
     return p;
 }
 

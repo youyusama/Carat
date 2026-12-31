@@ -288,7 +288,7 @@ void MixedPoints(CoverageMode mode) {
     m.Bad(m.Add(BTOR2_TAG_and, m.bit, {fixed, dynamic}));
     ArrayAbstraction model(m.ir, {mode});
     auto p = model.InitialPrecision();
-    p.targets.push_back({a, Address::Constant(BitVector::Ones(80)), 0});
+    Check(p.targets.size() == 1, "expected one wide fixed point");
     p.targets.push_back({a, Address::Native(i), 0});
     // The same address can be pinned before or after a symbolic target.
     // Give the second cell a conflicting value. The first must win both reads.

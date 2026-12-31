@@ -40,7 +40,8 @@ struct WLCEGAR::AbstractionContext {
 WLCEGAR::WLCEGAR(const Settings &settings, Log &log, WLModel &model)
     : m_settings(settings), m_log(log), m_model(model),
       m_abstraction(model.PropertyIR(), {settings.wlCoverage, settings.wlEqualitySelection,
-                                         !settings.wlNoArrayLemmas, !settings.wlNoEarlyExpand}) {
+                                         !settings.wlNoArrayLemmas, !settings.wlNoEarlyExpand,
+                                         !settings.wlNoInitialConstantSlots}) {
     if (GetMCAlgorithmProperty(m_settings.alg) != MCAlgorithmProperty::Safety)
         throw std::runtime_error("shared-array CEGAR requires a safety checker");
     if (!m_settings.wlBitblastOutputPath.empty())
@@ -74,7 +75,8 @@ WLCEGAR::BuildAbstractionContext(ArrayAbstraction::Precision precision) {
                 " prefix_length=", context->build.PrefixLength(), " max_delay=", snapshot.MaxDelay(),
                 " guard_states=", context->build.Ports().guardStates, " pairs=", snapshot.pairs.size(),
                 " inputs=", aig->num_inputs, " latches=", aig->num_latches, " ands=", aig->num_ands,
-                " constraints=", aig->num_constraints);
+                " constraints=", aig->num_constraints,
+                " initial_constant_slots=", (options.initialConstantSlots ? "on" : "off"));
     }
     context->model = std::make_unique<Model>(m_settings, m_log, std::move(aig));
     LOG_L(m_log, 1, "word-level model build: ms=", ElapsedMs(start),

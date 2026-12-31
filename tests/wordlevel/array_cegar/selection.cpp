@@ -122,7 +122,9 @@ void SourceWitness(bool valid) {
         }
         return Diagnose(model, build, trace);
     };
-    auto first = model.Build(model.InitialPrecision());
+    auto initial = model.InitialPrecision();
+    initial.targets.clear(); // Exact cells at i and j would already refute the fixture.
+    auto first = model.Build(initial);
     AnalysisResult result;
     RefineEquality(run(first, false), result);
     Check(result.batch.lemmas.size() == 1 && result.batch.lemmas.begin()->witness == roots,

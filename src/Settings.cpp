@@ -50,6 +50,8 @@ bool ParseSettings(int argc, char **argv, Settings &settings) {
                  "Refine array comparisons using slots alone");
     app.add_flag("--wl-no-early-expand", settings.wlNoEarlyExpand,
                  "Disable early array expansion at 75 percent capacity");
+    app.add_flag("--wl-no-initial-constant-slots", settings.wlNoInitialConstantSlots,
+                 "Skip initial slots for constant read and write addresses (refinement can still add them)");
 
     app.add_option("--wl-bitblast-only", settings.wlBitblastOutputPath,
                    "Preprocess an array-free BTOR2 model and write the resulting .aig")

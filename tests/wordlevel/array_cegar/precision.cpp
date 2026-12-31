@@ -74,7 +74,16 @@ void Commit(CoverageMode mode) {
     options.coverage = mode;
     options.earlyExpand = false;
     ArrayAbstraction a(ir, options);
-    auto initial = a.Build(a.InitialPrecision());
+    auto p0 = a.InitialPrecision();
+    auto seeded = a.Build(p0);
+    Check(p0.targets.size() == 1 && p0.targets.front().address.bits == "11" &&
+              a.SelectorCount(seeded) == 0 && a.SlotCount(seeded) == 2 &&
+              !seeded.Ports().guardStates && !seeded.PrefixLength() &&
+              !seeded.Ports().reads.at(a.OriginalReads().at(34)).miss,
+          "one signed constant must bind both roots without a selector or guard");
+    // Start without the seed to test canonicalization of a later request for it.
+    p0.targets.clear();
+    auto initial = a.Build(p0);
     const auto q = a.Comparisons().at(35);
     Check(q == a.Comparisons().at(36) && initial.Ports().pairs.size() == 1 &&
               initial.Ports().scalar.at(35) == -initial.Ports().scalar.at(36),
@@ -116,9 +125,10 @@ void Commit(CoverageMode mode) {
     Check(!a.ExtendPrecision(capped, {b.targets}), "overflow target progressed");
     b = {};
     b.targets.insert({10, Address::Native(-31), 7});
+    Check(!a.ExtendPrecision(seeded, b), "a seeded constant advanced twice");
     auto constant = a.Build(a.ExtendPrecision(initial, b).value());
     Check(!constant.PrefixLength() && constant.Snapshot().full.empty() &&
-              constant.Snapshot().targets.front().address.bits == "11",
+              constant.Snapshot().targets == seeded.Snapshot().targets && !a.SelectorCount(constant),
           "constant normalization");
     b.targets.insert({37, Address::Native(-30), 0});
     bool rejected = false;
@@ -134,12 +144,11 @@ void Commit(CoverageMode mode) {
     auto old = eager.Build(eager.InitialPrecision());
     b = {};
     b.targets.insert({10, Address::Native(-30), 5});
-    b.targets.insert({10, Address::Witness(q), 2});
     auto two = eager.Build(eager.ExtendPrecision(old, b).value());
-    Check(!two.Snapshot().full.count(10), "premature expansion");
+    Check(two.Snapshot().targets.size() == 2 && !two.Snapshot().full.count(10), "premature expansion");
     premise = eager.Intern(f);
     b.lemmas.insert({true, premise, q, true, {}});
-    b.targets.insert({10, Address::Native(-31), 99});
+    b.targets.insert({10, Address::Witness(q), 2});
     auto full = eager.Build(eager.ExtendPrecision(two, b, &expanded).value());
     Check(expanded.size() == 1 && expanded.at(10) == ArrayAbstraction::ExpansionReason::Early,
           "early expansion reason");
@@ -148,6 +157,45 @@ void Commit(CoverageMode mode) {
               full.Ports().selector.empty() && full.Ports().points.at(10).size() == 4 &&
               full.PrefixLength() == 0,
           "failed to retire active group");
+}
+
+void InitialConstants() {
+    auto ir = Example(2);
+    // Read 34 uses -zero. Two writes add addresses 0 and 1, one repeats 3.
+    ir.AddNode({40, 0, BTOR2_TAG_one, 2});
+    ir.AddNode({41, 0, BTOR2_TAG_ones, 2});
+    ir.AddNode({42, 0, BTOR2_TAG_write, 3, 3, {10, 31, 32}});
+    ir.AddNode({43, 0, BTOR2_TAG_write, 3, 3, {42, 40, 32}});
+    ir.AddNode({44, 0, BTOR2_TAG_write, 3, 3, {43, 41, 32}});
+    ir.MutableNode(22).args[1] = 44;
+    ArrayAbstraction eager(ir);
+    auto full = eager.Build(eager.InitialPrecision());
+    Check(full.Snapshot().full.count(10) && eager.SlotCount(full) == 8, "initial 75% expansion");
+    ArrayOptions options;
+    options.initialConstantSlots = false;
+    ArrayAbstraction lazy(ir, options);
+    auto initial = lazy.InitialPrecision();
+    Check(initial.targets.empty() && initial.full.empty() && initial.pairs == full.Snapshot().pairs,
+          "disabling initial constants must skip the initial expansion and preserve comparisons");
+    options.initialConstantSlots = true;
+    options.earlyExpand = false;
+    ArrayAbstraction sparse(ir, options);
+    auto partial = sparse.Build(sparse.InitialPrecision());
+    Check(partial.Snapshot().full.empty() && sparse.SlotCount(partial) == 6 &&
+              sparse.SelectorCount(partial) == 0, "failed to deduplicate fixed read/write addresses");
+
+    auto large = Example(10);
+    Id base = 37;
+    for (unsigned i = 0; i < 512; ++i) {
+        const Id index = large.FreshId(), write = large.FreshId();
+        large.AddNode({index, 0, BTOR2_TAG_constd, 2, 0, {}, std::to_string(i)});
+        large.AddNode({write, 0, BTOR2_TAG_write, 3, 3, {base, index, 32}});
+        base = write;
+    }
+    ArrayAbstraction bounded(large);
+    auto p = bounded.InitialPrecision();
+    Check(p.full.empty() && p.targets.size() == 1 && p.targets.front().group == 10,
+          "an expensive store chain should skip only its own group");
 }
 
 void InvalidPrecision() {
@@ -211,7 +259,7 @@ void InvalidPrecision() {
     auto staged = model.ExtendPrecision(next, batch).value();
     staged.targets.push_back(staged.targets.front());
     reject([&] { model.Build(staged); }, "externally modified precision accepted");
-    Check(initial.Snapshot().pairs.size() == 1 && next.Snapshot().targets.empty(),
+    Check(initial.Snapshot().pairs.size() == 1 && next.Snapshot().targets == initial.Snapshot().targets,
           "invalid extension changed an existing build");
 }
 
@@ -266,6 +314,7 @@ void Costs(CoverageMode mode) {
     auto ir = Example(3);
     ArrayAbstraction model(ir, {mode});
     auto p = model.InitialPrecision();
+    p.targets.clear();
     for (unsigned delay : {2, 0, 1}) p.targets.push_back({10, Address::Native(-30), delay});
     auto build = model.Build(p);
     WordLayout layout;
@@ -300,6 +349,7 @@ void Wide() {
 int main(int argc, char **argv) {
     Check(argc == 2, "model path required");
     Wide();
+    InitialConstants();
     InvalidPrecision();
     SharedFirst();
     SolverQueries();

@@ -95,7 +95,9 @@ void WitnessRepair(bool extra) {
     m.Bad(m.Add(BTOR2_TAG_and, m.bit, {enable, extra ? cmp : -cmp}));
 
     ArrayAbstraction model(m.ir);
-    auto build = model.Build(model.InitialPrecision());
+    auto initial = model.InitialPrecision();
+    initial.targets.clear(); // The false witness at p must still be possible.
+    auto build = model.Build(initial);
     const auto q = model.Comparisons().at(cmp);
     auto trace = Choices(build, 4);
     trace.steps[0].inputValues[start] = Bit(true);

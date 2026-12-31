@@ -20,6 +20,7 @@ struct ArrayOptions {
     EqualitySelection selection{EqualitySelection::Greedy};
     bool lemmas{true};
     bool earlyExpand{true};
+    bool initialConstantSlots{true};
 };
 
 // One fixed PropertyIR and one append-only formula table per verification.

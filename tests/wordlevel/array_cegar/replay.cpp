@@ -68,6 +68,15 @@ WLTrace Blank(const ArrayAbstraction::BuildResult &build, size_t frames) {
     return trace;
 }
 
+// Exercise miss repair even for a constant address, as in a group that
+// exceeded the initial slot budget. Preserve all original comparisons.
+Precision WithoutSlots(const ArrayAbstraction &model) {
+    auto p = model.InitialPrecision();
+    p.targets.clear();
+    p.full.clear();
+    return p;
+}
+
 void BlockDeletion() {
     // Use distinct addresses so each surviving frame still has its own target.
     // A raw one matters only at the selected frames or in the optional XOR.
@@ -142,7 +151,7 @@ void ReadTargetValues(CoverageMode mode) {
     m.Bad(bad);
 
     ArrayAbstraction abs(m.ir, {mode});
-    const auto build = abs.Build(abs.InitialPrecision());
+    const auto build = abs.Build(WithoutSlots(abs));
     auto trace = Blank(build, 5);
     const auto miss = [&](size_t t, Id r) {
         trace.steps[t].inputValues.at(build.Ports().reads.at(abs.OriginalReads().at(r)).miss) = Bit(1);
@@ -217,7 +226,7 @@ void NestedReads() {
     Id r1 = m.ReadAt(a, m.zero), r2 = m.ReadAt(b, r1);
     m.Bad(m.Add(BTOR2_TAG_and, m.bit, {r1, r2}));
     ArrayAbstraction abs(m.ir);
-    auto build = abs.Build(abs.InitialPrecision());
+    auto build = abs.Build(WithoutSlots(abs));
     auto trace = Blank(build, 1);
     for (const auto &[read, port] : build.Ports().reads) trace.steps[0].inputValues.at(port.miss) = Bit(1);
     const auto result = abs.AnalyzeCounterexample(build, trace);
@@ -233,7 +242,7 @@ void RepairIsolation() {
     Id a = m.State(m.array, m.zero), r = m.ReadAt(a, m.zero);
     m.Bad(r);
     ArrayAbstraction model(m.ir);
-    auto build = model.Build(model.InitialPrecision());
+    auto build = model.Build(WithoutSlots(model));
     auto trace = Blank(build, 1);
     auto port = build.Ports().reads.at(model.OriginalReads().at(r));
     trace.steps[0].inputValues.at(port.miss) = Bit(1);
@@ -295,7 +304,7 @@ void RecomputedInitials() {
     Id eq = m.Add(BTOR2_TAG_eq, m.bit, {b, c});
     m.Bad(m.Add(BTOR2_TAG_and, m.bit, {x, -neq}));
     ArrayAbstraction abs(m.ir);
-    auto build = abs.Build(abs.InitialPrecision());
+    auto build = abs.Build(WithoutSlots(abs));
     auto trace = Blank(build, 1);
     auto pair = abs.Comparisons().at(eq);
     Check(abs.Comparisons().at(neq) == pair &&
@@ -324,7 +333,7 @@ void FullComparison() {
     Id q = m.Add(BTOR2_TAG_eq, m.bit, {m.Write(b, m.zero, r), c});
     m.Bad(-q);
     ArrayAbstraction abs(m.ir);
-    auto precision = abs.InitialPrecision();
+    auto precision = WithoutSlots(abs);
     precision.full.insert(b);
     auto build = abs.Build(precision);
     auto trace = Blank(build, 1);
@@ -387,7 +396,7 @@ void SupportHitToMiss() {
     m.Write(b, r, m.one); // legal address source, no original b[r] read
     m.Bad(m.one);
     ArrayAbstraction abs(m.ir);
-    auto precision = abs.InitialPrecision();
+    auto precision = WithoutSlots(abs);
     const auto support = abs.RootRead(b, abs.OriginalAddress(r));
     precision.reads.insert(support);
     precision.targets.push_back({b, Address::Constant(Bit(1)), 0});

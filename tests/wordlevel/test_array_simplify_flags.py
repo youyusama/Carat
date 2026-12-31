@@ -52,6 +52,17 @@ def main(binary):
                                  text=True, timeout=10)
     assert help_result.returncode == 1 and help_result.stdout.count(OPTIONS[0]) == 1, help_result
 
+    # Without the initial constant slot the first abstract read can miss.
+    # Refinement must still add the same fixed cell without a selector.
+    path = Path(__file__).resolve().parents[1] / "btor2" / "array_safe.btor2"
+    for mode in MODES:
+        for enabled in (True, False):
+            args = [] if enabled else ["--wl-no-initial-constant-slots"]
+            log = run(binary, path, "Safe", "-a", "ic3", "--wl-coverage=" + mode, *args)
+            assert f"initial_constant_slots={'on' if enabled else 'off'}" in log, log
+            builds = re.findall(r"word-level model build: .*selectors=(\d+) slots=(\d+)", log)
+            assert builds == ([("0", "1")] if enabled else [("0", "0"), ("0", "1")]), log
+
     # COI removes unused source inputs. A fresh simplifier node must never
     # take over one of their IDs and prevent completion of the source trace.
     for name, depth in (("minimal-id-collision", 0), ("id-collision", 1)):
@@ -65,7 +76,7 @@ def main(binary):
     for kind in ("algebra", "definition"):
         for safe in (True, False):
             check_model(binary, kind, safe)
-    print("PASS 512 IC3 and 16 native MemoryBMC flag combinations")
+    print("PASS 512 IC3, 8 initial constant slot and 16 native MemoryBMC flag combinations")
 
 
 if __name__ == "__main__":
