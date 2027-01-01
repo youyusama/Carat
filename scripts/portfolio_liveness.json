@@ -3,16 +3,7 @@
   "common_args": [],
   "workers": [
     {
-      "name": "0_l2s_ic3",
-      "args": [
-        "-a",
-        "l2s",
-        "--sa",
-        "ic3"
-      ]
-    },
-    {
-      "name": "1_l2s_ic3_ctg",
+      "name": "0_l2s_ic3_ctg",
       "args": [
         "-a",
         "l2s",
@@ -22,7 +13,7 @@
       ]
     },
     {
-      "name": "2_l2s_ic3_all",
+      "name": "1_l2s_ic3_all",
       "args": [
         "-a",
         "l2s",
@@ -32,7 +23,7 @@
       ]
     },
     {
-      "name": "3_l2s_fcar",
+      "name": "2_l2s_fcar_all",
       "args": [
         "-a",
         "l2s",
@@ -42,7 +33,7 @@
       ]
     },
     {
-      "name": "4_l2s_bcar",
+      "name": "3_l2s_bcar_all",
       "args": [
         "-a",
         "l2s",
@@ -52,7 +43,7 @@
       ]
     },
     {
-      "name": "5_l2s_bmc",
+      "name": "4_l2s_bmc_cadical",
       "args": [
         "-a",
         "l2s",
@@ -63,28 +54,18 @@
       ]
     },
     {
-      "name": "6_l2s_bmc_kissat",
+      "name": "5_l2s_bmc_minicore",
       "args": [
         "-a",
         "l2s",
         "--sa",
         "bmc",
         "-s",
-        "kissat"
+        "minicore"
       ]
     },
     {
-      "name": "7_fair_ic3",
-      "args": [
-        "-a",
-        "fair",
-        "--sa",
-        "ic3",
-        "--shrink-inv"
-      ]
-    },
-    {
-      "name": "8_fair_ic3_all",
+      "name": "6_fair_ic3_all",
       "args": [
         "-a",
         "fair",
@@ -95,7 +76,7 @@
       ]
     },
     {
-      "name": "9_klive_ic3",
+      "name": "7_klive_ic3",
       "args": [
         "-a",
         "klive",
@@ -104,17 +85,7 @@
       ]
     },
     {
-      "name": "10_klive_ic3_ctg",
-      "args": [
-        "-a",
-        "klive",
-        "--sa",
-        "ic3",
-        "--ctg"
-      ]
-    },
-    {
-      "name": "11_klive_ic3_all",
+      "name": "8_klive_ic3_all",
       "args": [
         "-a",
         "klive",
@@ -124,7 +95,7 @@
       ]
     },
     {
-      "name": "12_kfair_ic3",
+      "name": "9_kfair_ic3",
       "args": [
         "-a",
         "kfair",
@@ -134,7 +105,7 @@
       ]
     },
     {
-      "name": "13_rlive_ic3",
+      "name": "10_rlive_ic3",
       "args": [
         "-a",
         "rlive",
@@ -145,7 +116,7 @@
       ]
     },
     {
-      "name": "14_rlive_ic3_ctg",
+      "name": "11_rlive_ic3_ctg",
       "args": [
         "-a",
         "rlive",
@@ -157,7 +128,7 @@
       ]
     },
     {
-      "name": "15_rlive_ic3_all",
+      "name": "12_rlive_ic3_all",
       "args": [
         "-a",
         "rlive",
@@ -166,6 +137,42 @@
         "--all",
         "--pd",
         "--shrink-inv"
+      ]
+    },
+    {
+      "name": "13_rlive_ic3_stabilize0",
+      "args": [
+        "-a",
+        "rlive",
+        "--sa",
+        "ic3",
+        "--pd",
+        "--shrink-inv",
+        "--stabilize",
+        "0"
+      ]
+    },
+    {
+      "name": "14_rlive_ic3_cadical",
+      "args": [
+        "-a",
+        "rlive",
+        "--sa",
+        "ic3",
+        "--pd",
+        "--shrink-inv",
+        "-s",
+        "cadical"
+      ]
+    },
+    {
+      "name": "15_rlive_fcar",
+      "args": [
+        "-a",
+        "rlive",
+        "--sa",
+        "fcar",
+        "--pd"
       ]
     }
   ]
